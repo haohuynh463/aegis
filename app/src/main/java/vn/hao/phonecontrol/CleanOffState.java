@@ -959,7 +959,7 @@ public final class CleanOffState {
                         : heavyPending
                         ? "Đang dọn phần nặng, chờ kiểm chứng từng mục"
                         : "Chạy CleanOff/freeze-helpers khi có Wi-Fi "
-                                + "+ Trợ năng để tự bật Shizuku đóng "
+                                + "+ Trợ năng để tự bật ADB nhúng đóng "
                                 + "băng, hoặc xem dirtyReasons/lastError")
                 .put("heavyInFlight", heavyInFlight)
                 .put("cleanGeneration", cleanGeneration.get())
