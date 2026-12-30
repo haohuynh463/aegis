@@ -59,7 +59,7 @@ jobs:
       - name: Emulator Tier A UI (KVM, API 34 google_apis)
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: 33
           arch: x86_64
           target: google_apis
           disable-animations: true
