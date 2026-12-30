@@ -1003,6 +1003,12 @@ public final class LocalAgent {
         JSONObject o = new JSONObject();
         o.put("ok", true);
         o.put("localAiEnabled", enabled);
+        o.put("powerButtonLabel", MainActivity.powerButtonLabel);
+        o.put("powerButtonBounds", new JSONArray()
+                .put(MainActivity.powerButtonBounds[0])
+                .put(MainActivity.powerButtonBounds[1])
+                .put(MainActivity.powerButtonBounds[2])
+                .put(MainActivity.powerButtonBounds[3]));
         o.put("enabledForMs", enabled ? SystemClock.uptimeMillis() - enabledAt : 0);
         o.put("eventsSeen", eventsSeen);
         o.put("eventsProcessed", eventsProcessed);
