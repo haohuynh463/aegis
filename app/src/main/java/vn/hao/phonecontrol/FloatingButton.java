@@ -63,6 +63,13 @@ public final class FloatingButton {
     // đúng bubbleH; diag bubbleContentHeight đối chiếu 2 giá trị.
     private static volatile int bubbleContentHeight = 0;
     private static String bubbleChildrenDockSide = "";
+    // Hình học bubble ĐÓNG BĂNG trong một lần hiện (Debug FAIL
+    // 05-done PR#6 head 0a61f2e: frame WM rỗng loc[0,0] dù
+    // params[28,170]): đã position ở GONE->VISIBLE với dock này
+    // thì positionBubbleWindow chỉ invalidate, không
+    // updateViewLayout/setLayoutParams body/Y/height nữa. Chỉ
+    // resize lại khi ẩn->hiện (reset ở nhánh !show) hoặc dock đổi.
+    private static String bubbleFrozenDockSide = "";
     private static volatile String dockSide = "right";
     private static volatile int savedIconY = -1;
     private static volatile boolean bubbleAutoHidden = false;
@@ -86,6 +93,14 @@ public final class FloatingButton {
     private static volatile long bubbleAttachPendingSinceMs = 0;
     private static volatile long bubbleDetachIntentAtMs = 0;
     private static volatile long lastBubbleRepairAttemptMs = 0;
+    // Repair leo thang theo intent (Debug FAIL 05-done PR#6:
+    // relayout lặp không leo thang): cùng một intent, lần 1
+    // relayout, lần kế vẫn !reallyVisible thì
+    // removeViewImmediate+addView cùng params
+    // (ensure_remove_readd_escalated). Intent mới hoặc bubble
+    // really-visible trở lại thì reset stage về 0.
+    private static volatile long bubbleRepairIntentId = -1;
+    private static volatile int bubbleRepairStage = 0;
     private static final long BUBBLE_SHOW_MS = 3500;
     private static final long BUBBLE_FADE_MS = 600;
     // Thời gian hiện bubble của lần hiện hiện tại: done 4,5s giữ
@@ -948,6 +963,10 @@ public final class FloatingButton {
             .put("bubbleParamsWidth", bubbleParams == null ? -1 : bubbleParams.width)
             .put("bubbleParamsHeight", bubbleParams == null ? -1 : bubbleParams.height)
             .put("bubbleContentHeight", bubbleContentHeight)
+            .put("bubbleGeometryFrozen",
+                    dockSide.equals(bubbleFrozenDockSide))
+            .put("bubbleRepairStage", bubbleRepairStage)
+            .put("bubbleRepairIntentId", bubbleRepairIntentId)
             .put("bubbleLocationOnScreen", bubbleLocationJson())
             .put("bubbleGlobalRect", bubbleGlobalRectJson())
             .put("bubbleAutoHidePolicy", "never_pinned_show_on_phase_change_or_single_tap_auto_hide_3500ms_done_4500ms_fade_600ms_double_tap_panel_hides_immediately_drag_never_shows")
@@ -2873,11 +2892,16 @@ public final class FloatingButton {
                         + (lastBubbleAttachError.isEmpty() ? ""
                                 : " err=" + lastBubbleAttachError));
     }
-    /** Sửa cửa sổ bubble đúng 1 lượt: chưa attached thì re-add,
-     *  attached mà không really-visible (globalVisibleRect rỗng/
-     *  0px/alpha/GONE) thì probe updateViewLayout + re-layout ép,
-     *  probe ném lỗi thì remove + re-add. Chỉ gia hạn cửa sổ khi
-     *  sửa thành công; lỗi ghi lastBubbleAttachError + audit. */
+    /** Sửa cửa sổ bubble đúng 1 lượt, LEO THANG theo intent:
+     *  chưa attached thì re-add; attached mà không really-visible
+     *  (frame WM rỗng loc[0,0]/globalVisibleRect rỗng/0px/alpha/
+     *  GONE) thì lần 1 cùng intent relayout (updateViewLayout
+     *  cùng params), lần kế cùng intent vẫn !reallyVisible thì
+     *  removeViewImmediate+addView cùng params + audit
+     *  ensure_remove_readd_escalated, không relayout lặp vô hạn
+     *  (Debug FAIL 05-done PR#6). Relayout ném lỗi cũng
+     *  remove+re-add ngay. Chỉ gia hạn cửa sổ khi sửa thành
+     *  công; lỗi ghi lastBubbleAttachError + audit. */
     private static String repairBubbleWindow(String reason) {
         if (bubbleRoot == null || bubbleParams == null) {
             lastBubbleAttachError = reason + ":bubble_root_null";
@@ -2893,12 +2917,23 @@ public final class FloatingButton {
         }
         bubbleRoot.animate().cancel();
         bubbleRoot.setAlpha(1f);
+        // Intent mới: leo thang bắt đầu lại từ relayout. Cùng
+        // intent (kể cả sau extendBubbleWindow, generation đổi
+        // nhưng intent giữ) thì stage giữ nguyên để leo thang.
+        if (bubbleRepairIntentId != bubbleIntentId) {
+            bubbleRepairIntentId = bubbleIntentId;
+            bubbleRepairStage = 0;
+        }
         String action;
         if (!bubbleRoot.isAttachedToWindow()) {
             try {
                 bubbleAttachPendingSinceMs = System.currentTimeMillis();
                 wm.addView(bubbleRoot, bubbleParams);
                 lastBubbleAttachError = "";
+                // Re-add tính là lượt sửa 1 của intent: lần kế
+                // attached mà vẫn !reallyVisible thì leo thang
+                // remove+re-add, không quay về relayout.
+                if (bubbleRepairStage < 1) bubbleRepairStage = 1;
                 action = reason + "_readd";
             } catch (Exception e) {
                 lastBubbleAttachError = reason + "_addView:"
@@ -2915,9 +2950,32 @@ public final class FloatingButton {
                 bubbleScroll.setVisibility(View.VISIBLE);
             if (bubbleArrow != null)
                 bubbleArrow.setVisibility(View.VISIBLE);
-            try {
+            if (bubbleRepairStage >= 1) {
+                // Leo thang: relayout lượt trước cùng intent không
+                // làm bubble really-visible (frame WM vẫn rỗng)
+                // nên gỡ hẳn + gắn lại cùng params đóng băng,
+                // không đổi hình học. Audit qua action ở cuối:
+                // ensure_remove_readd_escalated (reason=ensure).
+                try { wm.removeViewImmediate(bubbleRoot); }
+                catch (Exception ignored) {}
+                try {
+                    bubbleAttachPendingSinceMs =
+                            System.currentTimeMillis();
+                    wm.addView(bubbleRoot, bubbleParams);
+                    lastBubbleAttachError = "";
+                    bubbleRepairStage = 2;
+                    action = reason + "_remove_readd_escalated";
+                } catch (Exception e2) {
+                    lastBubbleAttachError = reason + "_readd:"
+                            + e2.getClass().getSimpleName() + ":"
+                            + e2.getMessage();
+                    auditBubble(reason + "_remove_readd_escalated_failed");
+                    return lastBubbleSelfHealAction;
+                }
+            } else try {
                 wm.updateViewLayout(bubbleRoot, bubbleParams);
                 lastBubbleAttachError = "";
+                bubbleRepairStage = 1;
                 action = reason + "_relayout";
             } catch (Exception e) {
                 lastBubbleAttachError = reason + "_updateViewLayout:"
@@ -2930,6 +2988,7 @@ public final class FloatingButton {
                             System.currentTimeMillis();
                     wm.addView(bubbleRoot, bubbleParams);
                     lastBubbleAttachError = "";
+                    bubbleRepairStage = 2;
                     action = reason + "_remove_readd";
                 } catch (Exception e2) {
                     lastBubbleAttachError = reason + "_readd:"
@@ -2958,6 +3017,10 @@ public final class FloatingButton {
             if (bubbleRoot != null
                     && bubbleRoot.isAttachedToWindow())
                 lastBubbleAttachError = "";
+            // Bubble hiện thật trở lại: leo thang của intent này
+            // kết thúc, hỏng lại sau đó bắt đầu từ relayout.
+            bubbleRepairStage = 0;
+            bubbleRepairIntentId = bubbleIntentId;
             return;
         }
         if (bubbleAttachPendingSinceMs > 0
@@ -3069,6 +3132,10 @@ public final class FloatingButton {
             if (bubbleParams != null)
                 bubbleParams.height =
                         WindowManager.LayoutParams.WRAP_CONTENT;
+            // Ẩn (GONE) mở đóng băng: lần hiện sau
+            // GONE->VISIBLE được resize đúng 1 lượt rồi đóng
+            // băng lại; đang hiện thì không resize nữa.
+            bubbleFrozenDockSide = "";
             if ("idle".equals(state)) {
                 detailTitle.setText("Sẵn sàng"); detailText.setText(""); detailMeta.setText("");
             }
@@ -3271,19 +3338,32 @@ public final class FloatingButton {
     private static void positionBubbleWindow() {
         positionBubbleWindow(false);
     }
-    /** Đặt vị trí/kích thước bubble IDEMPOTENT: x/y/w/h/dock và
-     *  LayoutParams con không đổi thì chỉ invalidate vẽ lại chữ,
-     *  tuyệt đối không updateViewLayout/requestLayout/setLayoutParams
-     *  mỗi heartbeat — churn đó làm getGlobalVisibleRect rỗng dù
-     *  VISIBLE/alpha 1 (Debug-Emulator FAIL 0.9.117). force=true
-     *  chỉ từ repair/self-heal, đúng 1 lượt. Lỗi updateViewLayout
-     *  ghi lastBubbleAttachError, không nuốt. Chưa attached (attach
-     *  bất đồng bộ) chỉ ghi params, WindowManager layout khi gắn;
-     *  ensure/self-heal chịu trách nhiệm re-add nếu rớt thật. */
+    /** Đặt vị trí/kích thước bubble, ĐÓNG BĂNG hình học trong một
+     *  lần hiện (Debug FAIL 05-done PR#6 head 0a61f2e: frame WM
+     *  rỗng loc[0,0] params[28,170]): bubble VISIBLE + attached +
+     *  dock không đổi sau lượt position đầu (GONE->VISIBLE) thì
+     *  chỉ invalidate, tuyệt đối không updateViewLayout/
+     *  setLayoutParams body/Y/height — nội dung đổi chiều cao
+     *  giữa processing->done cũng không resize. Resize chỉ ở
+     *  GONE->VISIBLE (bubbleFrozenDockSide reset khi ẩn) hoặc
+     *  dock đổi. force=true từ repair cũng không phá đóng băng:
+     *  repair relayout/remove_readd dùng đúng params đóng băng.
+     *  Lỗi updateViewLayout ghi lastBubbleAttachError, không
+     *  nuốt. Chưa attached (attach bất đồng bộ) ở lượt đầu chỉ
+     *  ghi params, WindowManager layout khi gắn; ensure/self-heal
+     *  chịu trách nhiệm re-add nếu rớt thật. */
     private static void positionBubbleWindow(boolean force) {
         if (bubbleRoot == null || bubbleParams == null || params == null
                 || detailBubble == null || bubbleArrow == null
                 || bubbleRoot.getVisibility() != View.VISIBLE) return;
+        if (dockSide.equals(bubbleFrozenDockSide)
+                && bubbleParams.width > 0 && bubbleParams.height > 0) {
+            // Đóng băng: VISIBLE+attached (hoặc đang re-add cùng
+            // params sau repair)+dock không đổi -> chỉ vẽ lại.
+            bubbleRoot.invalidate();
+            detailBubble.invalidate();
+            return;
+        }
         Context base = bubbleRoot.getContext();
         WindowManager wm = (WindowManager) base.getSystemService(Context.WINDOW_SERVICE);
         if (wm == null) {
@@ -3350,7 +3430,9 @@ public final class FloatingButton {
                         == (Gravity.TOP | Gravity.START)
                 && childrenOk;
         if (unchanged && !force) {
-            // Chỉ vẽ lại nội dung mới, không churn cửa sổ.
+            // Hình học đã đúng ở lượt GONE->VISIBLE/dock đổi:
+            // đóng băng từ đây, các lượt sau chỉ invalidate.
+            bubbleFrozenDockSide = dockSide;
             bubbleRoot.invalidate();
             detailBubble.invalidate();
             return;
@@ -3396,6 +3478,9 @@ public final class FloatingButton {
                         + e.getMessage();
             }
         }
+        // Lượt resize duy nhất của lần hiện này (GONE->VISIBLE
+        // hoặc dock đổi) xong: đóng băng hình học tới khi ẩn.
+        bubbleFrozenDockSide = dockSide;
         bubbleRoot.requestLayout();
         bubbleRoot.invalidate();
         final android.widget.ScrollView scroll = bubbleScroll;
@@ -4361,7 +4446,7 @@ public final class FloatingButton {
             sweepOrphan(bubbleRoot);
             if (bubbleRoot.isAttachedToWindow())
                 orphanBubbleRoot = bubbleRoot;
-            bubbleRoot = null; bubbleParams = null; bubbleChildrenDockSide = "";
+            bubbleRoot = null; bubbleParams = null; bubbleChildrenDockSide = ""; bubbleFrozenDockSide = "";
         }
 
         try { dockSide = base.getSharedPreferences("floating", Context.MODE_PRIVATE)
@@ -5584,7 +5669,7 @@ public final class FloatingButton {
                 sweepOrphan(bubbleRoot);
                 if (bubbleRoot.isAttachedToWindow())
                     orphanBubbleRoot = bubbleRoot;
-                bubbleRoot = null; bubbleParams = null; bubbleChildrenDockSide = "";
+                bubbleRoot = null; bubbleParams = null; bubbleChildrenDockSide = ""; bubbleFrozenDockSide = "";
                 detailBubble = null; bubbleScroll = null;
             }
             // Root đã null nhưng view con còn stale: null CẢ HAI nút
@@ -5624,7 +5709,7 @@ public final class FloatingButton {
         }
         bubbleGeneration++;
         if (pendingSingleTap != null) { main.removeCallbacks(pendingSingleTap); pendingSingleTap = null; }
-        root = null; attachOwner = null; circle = null; idleButton = null; cancelButton = null; confirmButton = null; actionRow = null; cancelDesiredVisible = false; cancelVisibilityGeneration++; badge = null; panel = null; input = null; status = null; statusCard = null; journalView = null; journalScroll = null; helperView = null; helperList = null; helperScroll = null; confirmText = null; confirmScroll = null; panelTitle = null; confirmInFlightId = ""; panelPageFrame = null; pageTabs = null; journalTab = null; helperTab = null; agentsTab = null; agentsList = null; agentsScroll = null; statusIcon = null; orbView = null; statusOrb = null; statusElapsed = null; iconView = null; detailBubble = null; bubbleScroll = null; bubbleRoot = null; topRowView = null; panelDivider = null; inputRowView = null; bubbleParams = null; bubbleArrow = null; detailTitle = null; detailText = null; detailNext = null; detailStale = null; detailMeta = null; main.removeCallbacks(heartbeat);
+        root = null; attachOwner = null; circle = null; idleButton = null; cancelButton = null; confirmButton = null; actionRow = null; cancelDesiredVisible = false; cancelVisibilityGeneration++; badge = null; panel = null; input = null; status = null; statusCard = null; journalView = null; journalScroll = null; helperView = null; helperList = null; helperScroll = null; confirmText = null; confirmScroll = null; panelTitle = null; confirmInFlightId = ""; panelPageFrame = null; pageTabs = null; journalTab = null; helperTab = null; agentsTab = null; agentsList = null; agentsScroll = null; statusIcon = null; orbView = null; statusOrb = null; statusElapsed = null; iconView = null; detailBubble = null; bubbleScroll = null; bubbleRoot = null; topRowView = null; panelDivider = null; inputRowView = null; bubbleParams = null; bubbleArrow = null; bubbleFrozenDockSide = ""; bubbleChildrenDockSide = ""; detailTitle = null; detailText = null; detailNext = null; detailStale = null; detailMeta = null; main.removeCallbacks(heartbeat);
         expanded = false;
     }
 

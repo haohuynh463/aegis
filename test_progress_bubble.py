@@ -324,6 +324,60 @@ check("addView bubble attach không nuốt lỗi",
       "try { wm.addView(bubbleRoot, bubbleParams); } catch (Exception ignored) {}"
       not in FB
       and 'lastBubbleAttachError = "attach_addView:"' in FB)
+# Regression PR#6 FAIL 05-done head 0a61f2e: frame WM rỗng
+# loc[0,0] params[28,170], repair relayout lặp không leo thang.
+# 1) Đóng băng hình học khi VISIBLE+attached+dock không đổi:
+# freeze check đứng TRƯỚC mọi tính/resize, chỉ invalidate;
+# resize chỉ GONE->VISIBLE (reset khi ẩn) hoặc dock đổi.
+check("bubble đóng băng hình học, position chỉ invalidate",
+      "bubbleFrozenDockSide" in FB
+      and _pos.index("dockSide.equals(bubbleFrozenDockSide)")
+      < _pos.index("int bubbleContentW")
+      < _pos.index("wm.updateViewLayout(bubbleRoot, bubbleParams)")
+      and _pos.count("bubbleFrozenDockSide = dockSide;") >= 2
+      and 'bubbleFrozenDockSide = "";' in _upd
+      and '.put("bubbleGeometryFrozen",' in FB)
+# 2) Repair leo thang theo intent: lần 1 relayout (stage 0->1),
+# lần kế cùng intent vẫn !reallyVisible remove+re-add cùng
+# params + audit ensure_remove_readd_escalated; intent mới/
+# really-visible reset stage.
+_rep = FB[FB.index("private static String repairBubbleWindow"):]
+_rep = _rep[:_rep.index("private static void probeBubbleWindow")]
+check("repair leo thang relayout->remove_readd_escalated theo intent",
+      "bubbleRepairIntentId != bubbleIntentId" in _rep
+      and "bubbleRepairStage = 0;" in _rep
+      and "if (bubbleRepairStage >= 1)" in _rep
+      and _rep.index("if (bubbleRepairStage >= 1)")
+      < _rep.index('reason + "_remove_readd_escalated"')
+      < _rep.index('reason + "_relayout"')
+      and "wm.removeViewImmediate(bubbleRoot)" in _rep
+      and "wm.addView(bubbleRoot, bubbleParams)" in _rep
+      and "bubbleRepairStage = 1;" in _rep
+      and "bubbleRepairStage = 2;" in _rep
+      and '.put("bubbleRepairStage", bubbleRepairStage)' in FB)
+_probe = FB[FB.index("private static void probeBubbleWindow()"):]
+_probe = _probe[:_probe.index("private static void scheduleBubbleSelfHeal")]
+check("probe really-visible reset repair stage",
+      "bubbleRepairStage = 0;" in _probe
+      and 'repairBubbleWindow("ensure")' in _probe)
+# 3) wait-log emulator-ui: paramsW/H, contentHeight, userHidden,
+# intent/generation, selfHeal, attach errors; timeout chụp
+# screenshot + dumpsys window vào evidence.
+_emu = (ROOT / "scripts/emulator-ui.sh").read_text()
+_wait = _emu[_emu.index("def wait_for"):]
+_wait = _wait[:_wait.index("def progress")]
+check("emulator wait-log đủ diag bubble + timeout evidence",
+      all(s in _wait for s in (
+          "paramsW=", "paramsH=", "contentHeight=", "userHidden=",
+          "intent=", "generation=", "selfHeal=", "attachError=",
+          '"bubbleParamsWidth"', '"bubbleParamsHeight"',
+          '"bubbleContentHeight"', '"bubbleUserHidden"',
+          '"bubbleIntentId"', '"bubbleGeneration"',
+          '"bubbleSelfHealCount"', '"lastBubbleSelfHealAction"',
+          '"lastBubbleAttachError"',
+          'shot(f"{name}-timeout")',
+          '"dumpsys", "window"',
+          "-timeout-dumpsys-window.txt")))
 _ens = FB[FB.index("public static void ensureVisible"):]
 _ens = _ens[:_ens.index("public static String state()")]
 check("ensureVisible probe bubble cả nhánh giữ root",
