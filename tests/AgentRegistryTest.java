@@ -43,11 +43,11 @@ public final class AgentRegistryTest {
                     "Đang làm bước " + (i + 1), "Đã xong phần đầu",
                     "Tiếp phần sau", 2, 4, 1, 1, 2, "", t0 + i * 1000));
         rows = reg.snapshot(t0 + 10000);
-        AgentRegistry.Row ca = row(rows, "Code-Android");
+        AgentRegistry.Row ca = row(rows, "Code-Main");
         check("hàng đủ nhiệm vụ/đang làm/bước/% bước con",
                 ca.active && ca.hasData
                 && "Đang hoạt động".equals(ca.stateVi)
-                && "Nhiệm vụ Code-Android".equals(ca.title)
+                && "Nhiệm vụ Code-Main".equals(ca.title)
                 && "Đang làm bước 2".equals(ca.detail)
                 && ca.stepCurrent == 2 && ca.stepTotal == 4
                 && ca.completedSteps == 1 && ca.subCurrent == 1
@@ -57,20 +57,20 @@ public final class AgentRegistryTest {
                 && ca.lastSeenAgeMs == 9000);
 
         // Heartbeat trùng hệt: không reset giây pha/tổng
-        reg.update("Code-Android", "processing",
-                "Nhiệm vụ Code-Android", "Đang làm bước 2",
+        reg.update("Code-Main", "processing",
+                "Nhiệm vụ Code-Main", "Đang làm bước 2",
                 "Đã xong phần đầu", "Tiếp phần sau",
                 2, 4, 1, 1, 2, "", t0 + 20000);
-        ca = reg.rowFor("Code-Android", t0 + 20000);
+        ca = reg.rowFor("Code-Main", t0 + 20000);
         check("heartbeat trùng không reset pha, tổng giữ mốc đầu",
                 ca.phaseSeconds == 19 && ca.activeSeconds == 19
                 && ca.startedAtMs == t0 + 1000);
         // Đổi detail/bước con: giây pha reset, giây tổng giữ
-        reg.update("Code-Android", "processing",
-                "Nhiệm vụ Code-Android", "Đang làm bước con mới",
+        reg.update("Code-Main", "processing",
+                "Nhiệm vụ Code-Main", "Đang làm bước con mới",
                 "Đã xong phần đầu", "Tiếp phần sau",
                 2, 4, 1, 2, 2, "", t0 + 30000);
-        ca = reg.rowFor("Code-Android", t0 + 35000);
+        ca = reg.rowFor("Code-Main", t0 + 35000);
         check("đổi bước con reset giây pha, tổng không reset, % tăng",
                 ca.phaseSeconds == 5 && ca.activeSeconds == 34
                 && ca.percent == 50);
@@ -86,18 +86,18 @@ public final class AgentRegistryTest {
                     "Việc cũ", "Đang làm cũ", "", "Tiếp",
                     1, 2, 0, 0, 0, "", t0 + 36000);
         rows = reg.snapshot(t0 + 36000);
-        check("ui icon -> UI-Icon, legacy mọi biến thể bị từ chối",
-                row(rows, "UI-Icon").active && !legacyAccepted
+        check("ui icon -> UI-Device, legacy mọi biến thể bị từ chối",
+                row(rows, "UI-Device").active && !legacyAccepted
                 && rows.size() == 7 && reg.size() == 7);
         check("agent rỗng bị từ chối",
                 !reg.update("  ", "processing", "t", "d", "", "n",
                         1, 2, 0, 0, 0, "", t0));
 
         // Kẹt: lỗi hiện, giây đóng băng ở mốc kẹt
-        reg.update("Debug-Logic", "stuck", "Rà logic", "Đang rà",
+        reg.update("Debug-Emulator", "stuck", "Rà logic", "Đang rà",
                 "", "Sửa", 3, 4, 2, 0, 0, "NullPointer ở registry",
                 t0 + 40000);
-        AgentRegistry.Row dl = reg.rowFor("Debug-Logic", t0 + 90000);
+        AgentRegistry.Row dl = reg.rowFor("Debug-Emulator", t0 + 90000);
         check("kẹt: stateVi/lỗi/giây đóng băng",
                 !dl.active && "Kẹt".equals(dl.stateVi)
                 && "NullPointer ở registry".equals(dl.error)
@@ -111,20 +111,20 @@ public final class AgentRegistryTest {
                 !lead.active && "Đã xong".equals(lead.stateVi)
                 && lead.percent == 100 && lead.activeSeconds == 60);
         // Mất heartbeat >45s: tắt mất tín hiệu, giây đóng băng
-        AgentRegistry.Row ch = reg.rowFor("Code-Helper", t0 + 200000);
+        AgentRegistry.Row ch = reg.rowFor("Code-Sup", t0 + 200000);
         check("mất tín hiệu: tắt, giây theo lastSeen thật",
                 !ch.active
                 && "Tắt (mất tín hiệu)".equals(ch.stateVi)
                 && ch.activeSeconds == 0);
 
         // Persist/restore roundtrip: ký tự phá format + Unicode
-        reg.update("UI-Panel", "processing", "Panel | lệch: trái",
+        reg.update("UI-Emulator", "processing", "Panel | lệch: trái",
                 "Dòng 1\nDòng 2 | 3:4 — Danh sách AI", "Đã xong: a|b",
                 "Tiếp\ntheo", 3, 8, 2, 5, 10, "", t0 + 70000);
         String saved = reg.serialize();
         AgentRegistry restored = new AgentRegistry();
         AgentRegistry.RestoreResult rr = restored.restore(saved);
-        AgentRegistry.Row up = restored.rowFor("UI-Panel", t0 + 75000);
+        AgentRegistry.Row up = restored.rowFor("UI-Emulator", t0 + 75000);
         check("restore roundtrip đủ record/ký tự đặc biệt",
                 rr.loaded == reg.size() && rr.skipped == 0
                 && rr.error.isEmpty()
@@ -136,13 +136,13 @@ public final class AgentRegistryTest {
                 restored.snapshot(t0 + 75000).size() == 7
                 && rr.pruned == 0);
         // Restore đè lên RAM tươi hơn: bản cũ không thắng
-        restored.update("UI-Panel", "processing", "Mới hơn",
+        restored.update("UI-Emulator", "processing", "Mới hơn",
                 "Đang làm mới", "", "Tiếp", 4, 8, 3, 0, 0, "",
                 t0 + 80000);
         restored.restore(saved);
         check("restore cũ không đè record tươi hơn",
                 "Mới hơn".equals(
-                        restored.rowFor("UI-Panel", t0 + 80000).title));
+                        restored.rowFor("UI-Emulator", t0 + 80000).title));
 
         // Fault injection: header sai / record hỏng lẻ / rỗng
         AgentRegistry bad = new AgentRegistry();
@@ -171,10 +171,10 @@ public final class AgentRegistryTest {
                     "Việc cũ", "Đã xong", "Xong", "",
                     4, 4, 4, 0, 0, "", t0, t0 + 50000,
                     t0 + 50000, 0);
-        legacy.importLegacy("Debug-Logic", "done", "Việc thật",
+        legacy.importLegacy("Debug-Emulator", "done", "Việc thật",
                 "Đã xong", "Xong", "", 4, 4, 4, 0, 0, "",
                 t0, t0 + 50000, t0 + 50000, 0);
-        AgentRegistry.Row lg = legacy.rowFor("Debug-Logic",
+        AgentRegistry.Row lg = legacy.rowFor("Debug-Emulator",
                 t0 + 999000);
         check("legacy import bị từ chối, canonical giữ mốc cũ",
                 !legacyImported && legacy.size() == 1
@@ -202,21 +202,21 @@ public final class AgentRegistryTest {
         // Nhiệm vụ mới sau done reset tuổi; heartbeat thưa cùng
         // nhiệm vụ không reset
         AgentRegistry task = new AgentRegistry();
-        task.update("Code-Helper", "processing", "Việc A", "Đang A",
+        task.update("Code-Sup", "processing", "Việc A", "Đang A",
                 "", "Tiếp", 3, 9, 2, 0, 0, "", t0);
-        task.update("Code-Helper", "processing", "Việc A", "Đang A",
+        task.update("Code-Sup", "processing", "Việc A", "Đang A",
                 "", "Tiếp", 3, 9, 2, 0, 0, "", t0 + 120000);
         check("heartbeat thưa cùng nhiệm vụ không reset tuổi",
-                task.rowFor("Code-Helper", t0 + 120000).startedAtMs
+                task.rowFor("Code-Sup", t0 + 120000).startedAtMs
                         == t0);
-        task.update("Code-Helper", "done", "Việc A", "Xong A",
+        task.update("Code-Sup", "done", "Việc A", "Xong A",
                 "Xong", "", 9, 9, 9, 0, 0, "", t0 + 130000);
-        task.update("Code-Helper", "processing", "Việc B", "Đang B",
+        task.update("Code-Sup", "processing", "Việc B", "Đang B",
                 "", "Tiếp", 1, 5, 0, 0, 0, "", t0 + 140000);
         check("nhiệm vụ mới sau done reset tuổi + pha",
-                task.rowFor("Code-Helper", t0 + 145000).startedAtMs
+                task.rowFor("Code-Sup", t0 + 145000).startedAtMs
                         == t0 + 140000
-                && task.rowFor("Code-Helper", t0 + 145000)
+                && task.rowFor("Code-Sup", t0 + 145000)
                         .activeSeconds == 5);
 
         // Sort Danh sách AI: active trước off, phoneOp owner đầu
@@ -224,16 +224,16 @@ public final class AgentRegistryTest {
         AgentRegistry sort = new AgentRegistry();
         sort.update("Lead", "processing", "t", "d", "", "n",
                 2, 4, 1, 0, 0, "", t0);            // 25%
-        sort.update("Code-Android", "processing", "t", "d", "", "n",
+        sort.update("Code-Main", "processing", "t", "d", "", "n",
                 4, 4, 3, 0, 0, "", t0);            // 75%
-        sort.update("UI-Icon", "processing", "t", "d", "", "n",
+        sort.update("UI-Device", "processing", "t", "d", "", "n",
                 2, 4, 1, 0, 0, "", t0 + 5000);     // 25%, mới hơn Lead
         sort.update("Debug-Device", "done", "t", "Xong", "Xong", "",
                 4, 4, 4, 0, 0, "", t0 + 6000);     // off dù 100%
         List<AgentRegistry.Row> sr = sort.snapshot(t0 + 10000);
         check("sort active trước off, % cao trước, lastSeen mới trước",
-                "Code-Android".equals(sr.get(0).agent)
-                && "UI-Icon".equals(sr.get(1).agent)
+                "Code-Main".equals(sr.get(0).agent)
+                && "UI-Device".equals(sr.get(1).agent)
                 && "Lead".equals(sr.get(2).agent)
                 && sr.get(2).sortGroup == 1
                 && row(sr, "Debug-Device").sortGroup == 2
@@ -262,50 +262,50 @@ public final class AgentRegistryTest {
                 && "Debug-Device".equals(
                         sort.snapshotCanonical(t0).get(6).agent));
         check("metaLine gọn bước/%/pha-tổng, chưa dữ kiện ghi rõ",
-                row(sr, "Code-Android").metaLine().startsWith(
+                row(sr, "Code-Main").metaLine().startsWith(
                         "Bước 4/4 · 75% · pha ")
-                && row(sr, "Code-Helper").metaLine().equals(
+                && row(sr, "Code-Sup").metaLine().equals(
                         "Chưa có dữ kiện progress"));
 
         // Realtime active/off: biên 45s, heartbeat làm tươi lại,
         // replay cũ không kéo lastSeen lùi (mất tín hiệu oan),
         // cùng mili-giây vẫn nhận, clock lệch không tuổi âm.
         AgentRegistry rt = new AgentRegistry();
-        rt.update("UI-Panel", "processing", "Panel", "Đang sửa",
+        rt.update("UI-Emulator", "processing", "Panel", "Đang sửa",
                 "", "Tiếp", 1, 2, 0, 0, 0, "", t0);
         check("active tới đúng biên 45s, quá biên mới tắt",
-                rt.rowFor("UI-Panel", t0 + 45000).active
-                && !rt.rowFor("UI-Panel", t0 + 45001).active
+                rt.rowFor("UI-Emulator", t0 + 45000).active
+                && !rt.rowFor("UI-Emulator", t0 + 45001).active
                 && "Tắt (mất tín hiệu)".equals(
-                        rt.rowFor("UI-Panel", t0 + 45001).stateVi));
-        rt.update("UI-Panel", "processing", "Panel", "Đang sửa",
+                        rt.rowFor("UI-Emulator", t0 + 45001).stateVi));
+        rt.update("UI-Emulator", "processing", "Panel", "Đang sửa",
                 "", "Tiếp", 1, 2, 0, 0, 0, "", t0 + 60000);
         check("heartbeat sau khoảng lặng: active lại ngay",
-                rt.rowFor("UI-Panel", t0 + 60000).active
-                && rt.rowFor("UI-Panel", t0 + 60000).lastSeenMs
+                rt.rowFor("UI-Emulator", t0 + 60000).active
+                && rt.rowFor("UI-Emulator", t0 + 60000).lastSeenMs
                         == t0 + 60000);
-        boolean staleAccepted = rt.update("UI-Panel", "processing",
+        boolean staleAccepted = rt.update("UI-Emulator", "processing",
                 "Replay cũ", "Bước cũ", "", "Tiếp",
                 1, 2, 0, 0, 0, "", t0 + 30000);
         check("replay cũ hơn lastSeen bị từ chối, không mất oan",
                 !staleAccepted
                 && "Panel".equals(
-                        rt.rowFor("UI-Panel", t0 + 61000).title)
-                && rt.rowFor("UI-Panel", t0 + 61000).active);
+                        rt.rowFor("UI-Emulator", t0 + 61000).title)
+                && rt.rowFor("UI-Emulator", t0 + 61000).active);
         check("event cùng mili-giây vẫn nhận theo thứ tự",
-                rt.update("UI-Panel", "done", "Panel", "Xong",
+                rt.update("UI-Emulator", "done", "Panel", "Xong",
                         "Xong", "", 2, 2, 2, 0, 0, "", t0 + 60000)
                 && "Đã xong".equals(
-                        rt.rowFor("UI-Panel", t0 + 60000).stateVi));
+                        rt.rowFor("UI-Emulator", t0 + 60000).stateVi));
         check("import cùng lastSeen không đè bản RAM live",
-                !rt.importLegacy("UI-Panel", "processing", "Cũ",
+                !rt.importLegacy("UI-Emulator", "processing", "Cũ",
                         "Đang cũ", "", "Tiếp", 1, 2, 0, 0, 0, "",
                         t0, t0 + 60000, 0, t0)
                 && "Đã xong".equals(
-                        rt.rowFor("UI-Panel", t0 + 60000).stateVi));
-        rt.update("Code-Helper", "processing", "Helper", "Đang",
+                        rt.rowFor("UI-Emulator", t0 + 60000).stateVi));
+        rt.update("Code-Sup", "processing", "Helper", "Đang",
                 "", "Tiếp", 1, 2, 0, 0, 0, "", t0 + 120000);
-        AgentRegistry.Row skew = rt.rowFor("Code-Helper",
+        AgentRegistry.Row skew = rt.rowFor("Code-Sup",
                 t0 + 90000);
         check("clock lệch lastSeen tương lai: active, tuổi kẹp 0",
                 skew.active && skew.lastSeenAgeMs == 0);
@@ -313,11 +313,11 @@ public final class AgentRegistryTest {
                 !rt.update("Lead", "processing", "t", "d", "", "n",
                         1, 2, 0, 0, 0, "", 0)
                 && !rt.rowFor("Lead", t0).hasData);
-        rt.setPhoneOpOwner("Code-Helper");
+        rt.setPhoneOpOwner("Code-Sup");
         rt.setPhoneOpOwner("Build");
         check("owner legacy xoá badge, không giữ owner stale",
                 rt.phoneOpOwner().isEmpty()
-                && !rt.rowFor("Code-Helper", t0 + 120000)
+                && !rt.rowFor("Code-Sup", t0 + 120000)
                         .phoneOpOwner);
 
         System.out.println("ALL AGENT REGISTRY TESTS PASS ("
