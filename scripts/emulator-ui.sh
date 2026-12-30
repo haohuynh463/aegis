@@ -200,8 +200,17 @@ def wait_for(name, pred, deadline_s=60):
         except Exception as e:
             last = {"error": type(e).__name__}
         time.sleep(1)
+    fl = (last or {}).get("floating") or {}
+    keys = ("visible", "rootAttached", "state", "detailBubbleVisible",
+            "bubbleRootAttached", "bubbleRootVisibility",
+            "bubbleRootAlpha", "bubbleAutoHidden", "bubbleBounds",
+            "attachCount", "detachCount", "attachPending",
+            "orphanRootAttached", "orphanBubbleAttached",
+            "lastEnsureAction", "overlayType",
+            "attachOwnerMatchesAccessibility", "expanded",
+            "phoneOpActive", "phaseQueueDepth", "detailBubbleText")
     raise SystemExit(f"EMULATOR-UI FAIL: chờ {name} quá {deadline_s}s: "
-                     f"{json.dumps(last, ensure_ascii=False)[:800]}")
+                     f"{json.dumps({k: fl.get(k) for k in keys}, ensure_ascii=False)[:1200]}")
 
 def progress(state, title, detail, done, nxt, step, completed):
     global seq

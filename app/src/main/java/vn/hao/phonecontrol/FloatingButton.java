@@ -873,6 +873,12 @@ public final class FloatingButton {
             .put("bubbleSide", "right".equals(dockSide) ? "left_of_icon" : "right_of_icon")
             .put("bubbleArrowDirection", "right".equals(dockSide) ? "right" : "left")
             .put("bubbleAutoHidden", bubbleAutoHidden)
+            .put("bubbleRootAttached", bubbleRoot != null
+                    && bubbleRoot.isAttachedToWindow())
+            .put("bubbleRootVisibility", bubbleRoot == null ? -1
+                    : bubbleRoot.getVisibility())
+            .put("bubbleRootAlpha", bubbleRoot == null ? -1
+                    : (double) bubbleRoot.getAlpha())
             .put("bubblePinnedAnimated", false)
             .put("bubbleBounds", viewBoundsJson(bubbleRoot, false, bubbleRoot))
             .put("bubbleParamsX", bubbleParams == null ? -1 : bubbleParams.x)
