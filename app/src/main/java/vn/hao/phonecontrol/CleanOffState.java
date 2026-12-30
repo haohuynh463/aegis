@@ -1,0 +1,783 @@
+package vn.hao.phonecontrol;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.provider.Settings;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Tắt Aegis = điện thoại sạch/bình thường như chưa bật (Hào phát hiện
+ * 29/12/2026: bật Aegis vào được ngân hàng, tắt thì không, vì quyền/app
+ * ngầm còn nguyên; suy rộng mọi app/pin/bảo mật).
+ *
+ * Chuẩn khi TẮT (mọi đường: nút Bật/Tắt, Dừng khẩn cấp, lệnh Lead,
+ * đối soát lúc mở app/boot khi đang tắt):
+ *  - development_settings_enabled / adb_enabled / adb_wifi_enabled = 0
+ *    (chỉ mở lại theo nhu cầu helper khi AI bật; không khôi phục giá trị
+ *    1 cũ vì đó chính là trạng thái bẩn chặn ngân hàng/app khác),
+ *  - gỡ Trợ năng của chính Aegis khỏi enabled_accessibility_services
+ *    + disableSelf() thật (bật lại tự đăng ký khi có WRITE_SECURE_SETTINGS),
+ *  - kết thúc phiên helper không mở app tiền cảnh/chạm nút,
+ *  - đóng băng Hail/Termux, đóng màn hình ảo, tắt VLM, ngắt bind Shizuku
+ *    (tuần tự một làn: đóng băng trước, ngắt bind sau),
+ *  - ngắt Tailscale chỉ khi Aegis đã bật nó (VPN của Hào tự bật thì giữ),
+ *  - khôi phục khóa xoay theo snapshot lúc Bật, ẩn overlay/idle,
+ *    thả wake lock, dừng LLM/relay/phiên (LocalAgent/ControlService).
+ * Bật mới mở theo nhu cầu: bootstrap lõi + helper ensure khi việc cần.
+ */
+public final class CleanOffState {
+    private static final String PREFS = "phone_control";
+    private static final String K_CLEAN_VERIFIED = "clean_off_verified";
+    private static final String K_CLEAN_AT = "clean_off_at";
+    private static final String K_CLEAN_ERROR = "clean_off_last_error";
+    private static final String K_ROT_ACCEL = "clean_snapshot_rotation_accel";
+    private static final String K_ROT_USER = "clean_snapshot_rotation_user";
+    private static final String K_ROT_HAS = "clean_snapshot_rotation_has";
+    private static final String K_BOOT_TAILSCALE_ON = "bootstrap_turned_tailscale_on";
+    private static final String K_BOOT_PREV_VPN = "bootstrap_prev_vpn";
+
+    private static final ExecutorService LANE = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "aegis-clean-off");
+        t.setDaemon(true);
+        return t;
+    });
+    private static volatile boolean heavyInFlight = false;
+    // Generation nguyên tử: enforce mới hơn hoặc BẬT lại (start) làm
+    // heavy cũ thành stale. Heavy stale dừng trước từng bước nặng/mark,
+    // không đóng băng/ngắt VPN/ghi đè trạng thái của lượt bật mới.
+    // Atomic để start bump không cần khóa CleanOffState (tránh đảo khóa
+    // Bootstrap<->CleanOff với enforce đang giữ khóa gọi markExternal).
+    private static final AtomicInteger cleanGeneration = new AtomicInteger(0);
+    private static final AtomicInteger heavyPendingGeneration = new AtomicInteger(0);
+    // Thứ tự khóa duy nhất phá đảo CleanOff<->Bootstrap:
+    // BootstrapManager.class -> GEN_LOCK. CleanOff KHÔNG giữ khóa
+    // class ở enforce/queueHeavy/cancel (bản cũ Bootstrap.start
+    // giữ Bootstrap -> cancel giữ CleanOff -> GEN_LOCK, trong khi
+    // heavy giữ GEN_LOCK -> markExternal giữ Bootstrap = deadlock).
+    // Generation nguyên tử + stale-check từng bước thay khóa class.
+    private static final Object GEN_LOCK = new Object();
+
+    /** Bật Aegis: hủy heavy clean-off của lượt tắt trước ngay lập tức. */
+    public static void cancelHeavyOnStart() {
+        synchronized (GEN_LOCK) {
+            cleanGeneration.incrementAndGet();
+            heavyPendingGeneration.set(0);
+        }
+    }
+
+    /** Mark chỉ khi generation còn hiện tại, nguyên tử với cancel. */
+    private static boolean markIfCurrent(int gen, String row,
+            String state, String detail) {
+        // Bootstrap trước GEN_LOCK (thứ tự duy nhất): markExternal
+        // recompute giữ Bootstrap, cancel từ Bootstrap.start giữ
+        // Bootstrap rồi GEN_LOCK, không còn vòng chờ.
+        synchronized (BootstrapManager.class) {
+            synchronized (GEN_LOCK) {
+                if (stale(gen)) return false;
+                BootstrapManager.markExternal(row, state, detail);
+                return true;
+            }
+        }
+    }
+
+    /** Heavy còn thuộc lượt tắt hiện tại không. AI đã bật lại mà không
+     *  còn shutdown đang chạy = lượt tắt đã bị thay thế. (Lúc mới bấm
+     *  Tắt, enabled còn true trong lúc shutdownInProgress: vẫn chạy.) */
+    private static boolean stale(int gen) {
+        return gen != cleanGeneration.get()
+                || (LocalAgent.enabled && !ShutdownReceipt.shutdownInProgress());
+    }
+
+    private CleanOffState() {}
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    /** Chụp trạng thái của Hào lúc Bật để Tắt khôi phục đúng (xoay màn hình). */
+    public static void snapshotOnStart(Context ctx) {
+        RotationGuard.Snapshot s = RotationGuard.snapshot(ctx);
+        if (s == null) return;
+        prefs(ctx).edit()
+                .putBoolean(K_ROT_HAS, true)
+                .putInt(K_ROT_ACCEL, s.accelerometer)
+                .putInt(K_ROT_USER, s.userRotation)
+                .putBoolean(K_CLEAN_VERIFIED, false)
+                .apply();
+    }
+
+    /** -1 = unknown, không 0 giả sạch (isDirty/clean đều coi -1
+     *  là chưa sạch). */
+    private static int getGlobal(Context ctx, String key) {
+        try {
+            return Settings.Global.getInt(ctx.getContentResolver(), key, 0);
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    private static boolean putGlobal(Context ctx, String key, int value) {
+        try {
+            return Settings.Global.putInt(ctx.getContentResolver(), key, value);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Hail/Termux đóng băng kiểm chứng thật (suspended hoặc chưa
+     *  cài, probe verified). Disabled chưa suspended = bẩn. */
+    static boolean freezeClean(Context ctx) {
+        for (String pkg : new String[]{"com.aistra.hail", "com.termux"}) {
+            JSONObject probe = NearRootManager.packageFreezeProbe(ctx, pkg);
+            boolean ok = AegisLogic.freezeTargetReached(
+                    probe.optBoolean("verified"),
+                    probe.optBoolean("installed", true),
+                    probe.optBoolean("suspended"),
+                    probe.optBoolean("disabled"), true);
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    /** Còn dấu vết bẩn chặn ngân hàng/app khác khi AI tắt không.
+     *  Gồm freeze: helper bị mở băng sau clean thì dirty lại,
+     *  cleanVerified không còn đúng. */
+    public static boolean isDirty(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        // Probe thật mọi mục nặng: shell còn bind / VD còn / VLM còn
+        // chạy sau lần clean trước thì dirty lại, cleanVerified cũ
+        // không còn đúng (không tin cờ prefs một mình).
+        boolean vdProbeOff = "off".equals(ShutdownReceipt
+                .probeItem(ctx, "virtual_display").optString("state"));
+        boolean vlmProbeOff = "off".equals(ShutdownReceipt
+                .probeItem(ctx, "vlm").optString("state"));
+        return getGlobal(ctx, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) != 0
+                || getGlobal(ctx, Settings.Global.ADB_ENABLED) != 0
+                || getGlobal(ctx, "adb_wifi_enabled") != 0
+                || BankMode.isAccessibilityListed(ctx)
+                || p.getBoolean("helper_active", false)
+                || p.getBoolean(K_BOOT_TAILSCALE_ON, false)
+                || !freezeClean(ctx)
+                || NearRootManager.shellReady()
+                || !vdProbeOff || !vlmProbeOff
+                || !p.getBoolean(K_CLEAN_VERIFIED, false);
+    }
+
+    /** Lý do bẩn đọc thật từng mục, để trạng thái/biên nhận đối
+     *  chiếu được vì sao cleanVerified=false thay vì dirty=true
+     *  generic. Rỗng + cờ verified + không heavy mới là sạch. */
+    static JSONArray dirtyReasons(Context ctx) {
+        JSONArray reasons = new JSONArray();
+        SharedPreferences p = prefs(ctx);
+        if (getGlobal(ctx,
+                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) != 0)
+            reasons.put("development_settings_on");
+        if (getGlobal(ctx, Settings.Global.ADB_ENABLED) != 0)
+            reasons.put("adb_on");
+        if (getGlobal(ctx, "adb_wifi_enabled") != 0)
+            reasons.put("adb_wifi_on");
+        if (BankMode.isAccessibilityListed(ctx))
+            reasons.put("accessibility_listed");
+        if (p.getBoolean("helper_active", false))
+            reasons.put("helper_session_active");
+        if (p.getBoolean(K_BOOT_TAILSCALE_ON, false))
+            reasons.put("tailscale_owned_by_aegis");
+        for (String pkg : new String[]{"com.aistra.hail", "com.termux"}) {
+            JSONObject probe = NearRootManager
+                    .packageFreezeProbe(ctx, pkg);
+            boolean ok = AegisLogic.freezeTargetReached(
+                    probe.optBoolean("verified"),
+                    probe.optBoolean("installed", true),
+                    probe.optBoolean("suspended"),
+                    probe.optBoolean("disabled"), true);
+            if (!ok) reasons.put("not_frozen:" + pkg
+                    + ":suspended=" + probe.optBoolean("suspended")
+                    + ",disabled=" + probe.optBoolean("disabled")
+                    + ",verified=" + probe.optBoolean("verified"));
+        }
+        if (NearRootManager.shellReady())
+            reasons.put("shizuku_shell_still_bound");
+        if (!"off".equals(ShutdownReceipt.probeItem(ctx,
+                "virtual_display").optString("state")))
+            reasons.put("virtual_display_not_off");
+        if (!"off".equals(ShutdownReceipt.probeItem(ctx, "vlm")
+                .optString("state")))
+            reasons.put("vlm_not_off");
+        if (!p.getBoolean(K_CLEAN_VERIFIED, false))
+            reasons.put("clean_not_verified_yet");
+        return reasons;
+    }
+
+    private static JSONObject staleLightOut(JSONObject out, int gen) {
+        try {
+            return out.put("ok", false)
+                    .put("error", "stale_generation_light_stopped")
+                    .put("staleGeneration", true)
+                    .put("cleanGeneration", gen)
+                    .put("cleanVerified", false)
+                    .put("heavyQueued", false);
+        } catch (Exception ignored) { return out; }
+    }
+
+    /**
+     * Dọn sạch đồng bộ phần nhẹ (settings/Trợ năng/helper flags/xoay/overlay)
+     * + xếp hàng phần nặng tuần tự (đóng băng/VD/ngắt bind/VPN).
+     * Idempotent: gọi nhiều lần từ nhiều đường tắt vẫn một lần nặng.
+     */
+    public static JSONObject enforce(Context ctx, String source) {
+        Context app = ctx.getApplicationContext();
+        int gen = cleanGeneration.incrementAndGet();
+        JSONObject out = new JSONObject();
+        StringBuilder err = new StringBuilder();
+        boolean heavyQueuedNow = false;
+        try {
+            // Light stale: Bật lại (cancelHeavyOnStart bump gen)
+            // giữa chừng thì phần nhẹ dừng ngay, không tắt settings/
+            // Trợ năng/overlay của lượt bật mới.
+            if (stale(gen)) return staleLightOut(out, gen);
+            boolean writeSecure = BankMode.hasWriteSecureSettings(app);
+            // Freeze TRƯỚC tắt dev/ADB + gỡ Trợ năng: binder chết thì
+            // đường canonical tự bật Shizuku cần cả dev/ADB/Gỡ lỗi
+            // Wi-Fi LẪN Trợ năng để chạm Start. Bản cũ shell chết là
+            // tắt dev + gỡ Trợ năng ngay ở light, heavy freeze fail
+            // shizuku_binder_not_alive và mất luôn đường tự dựng lại
+            // (0.9.113 cleanVerified=false/dirty=true vĩnh viễn).
+            // Chưa đóng băng xong: hoãn cả hai xuống cuối heavy;
+            // freeze fail ở heavy vẫn tắt dev + gỡ Trợ năng ở đó
+            // (sạch tối đa, degraded rõ, không để bẩn ngầm).
+            boolean deferDevOff = !freezeClean(app);
+            if (writeSecure) {
+                if (!deferDevOff) {
+                    if (!putGlobal(app, "adb_wifi_enabled", 0)) err.append("adb_wifi_off_failed;");
+                    if (!putGlobal(app, Settings.Global.ADB_ENABLED, 0)) err.append("adb_off_failed;");
+                    if (!putGlobal(app, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0))
+                        err.append("dev_off_failed;");
+                    if (!BankMode.setAccessibilityEnabled(app, false))
+                        err.append("accessibility_remove_failed;");
+                }
+            } else if (!deferDevOff) {
+                err.append("no_write_secure_settings_cannot_clean;");
+            }
+            if (stale(gen)) return staleLightOut(out, gen);
+            // Tắt thật dịch vụ Trợ năng của mình, không chỉ gỡ danh
+            // sách; hoãn cùng freeze khi còn cần chạm Start/Stop.
+            if (!deferDevOff) {
+                try {
+                    ControlAccessibilityService svc = AppState.accessibility;
+                    if (svc != null) svc.disableSelf();
+                } catch (Exception ignored) {}
+            }
+            if (stale(gen)) return staleLightOut(out, gen);
+            // Phiên helper kết thúc sạch, không mở app tiền cảnh/chạm nút.
+            try {
+                PrivilegeManager.cleanOffHelperState(app, source);
+            } catch (Exception e) {
+                err.append("helper_clean_failed;");
+            }
+            // Ngân hàng: không để restorePending khôi phục trạng thái bẩn sau.
+            BankMode.onAiOffClearRestore(app);
+            // Khóa xoay: lượt tắt giữ nguyên đúng trạng thái ngay trước
+            // khi tắt (biên nhận); đường dọn khác khôi phục snapshot lúc
+            // Bật. Không tự đổi khóa xoay của Hào.
+            if (stale(gen)) return staleLightOut(out, gen);
+            SharedPreferences p = prefs(app);
+            int[] rotBefore = ShutdownReceipt.rotationBeforeIfShuttingDown();
+            if (rotBefore != null) {
+                RotationGuard.restore(app,
+                        new RotationGuard.Snapshot(rotBefore[0], rotBefore[1]));
+            } else if (p.getBoolean(K_ROT_HAS, false)) {
+                RotationGuard.restore(app, new RotationGuard.Snapshot(
+                        p.getInt(K_ROT_ACCEL, 0), p.getInt(K_ROT_USER, 0)));
+            }
+            if (stale(gen)) return staleLightOut(out, gen);
+            // Báo từng dòng theo kiểm chứng thật, lỗi đúng dòng.
+            int devNow = getGlobal(app, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED);
+            int adbNow = getGlobal(app, Settings.Global.ADB_ENABLED);
+            int wifiNow = getGlobal(app, "adb_wifi_enabled");
+            if (!markIfCurrent(gen, "adb",
+                    deferDevOff ? "stopping"
+                            : (devNow == 0 && adbNow == 0 && wifiNow == 0) ? "off" : "error",
+                    deferDevOff
+                            ? "Đóng băng helper trước (tự bật Shizuku nếu binder chết), rồi tắt nhà phát triển/ADB/Gỡ lỗi Wi-Fi + gỡ Trợ năng"
+                            : (devNow == 0 && adbNow == 0 && wifiNow == 0)
+                            ? "Nhà phát triển/ADB/Gỡ lỗi Wi-Fi đã tắt (đọc lại 0/0/0)"
+                            : "Chưa tắt hết: nhà phát triển/ADB/Gỡ lỗi Wi-Fi = "
+                                    + devNow + "/" + adbNow + "/" + wifiNow))
+                return staleLightOut(out, gen);
+            if (!markIfCurrent(gen, "helper",
+                    prefs(app).getBoolean("helper_active", false) ? "error" : "off",
+                    prefs(app).getBoolean("helper_active", false)
+                            ? "Phiên helper vẫn còn cờ hoạt động" : "Phiên helper đã kết thúc (kiểm chứng thật)"))
+                return staleLightOut(out, gen);
+            RotationGuard.Snapshot rotNow = RotationGuard.snapshot(app);
+            boolean rotOk = rotNow != null && (rotBefore != null
+                    ? (rotNow.accelerometer == rotBefore[0]
+                            && rotNow.userRotation == rotBefore[1])
+                    : (!p.getBoolean(K_ROT_HAS, false)
+                            || (rotNow.accelerometer == p.getInt(K_ROT_ACCEL, 0)
+                                    && rotNow.userRotation == p.getInt(K_ROT_USER, 0))));
+            if (!markIfCurrent(gen, "rotation", rotOk ? "off" : "error",
+                    rotOk ? "Đã khôi phục/giữ khóa xoay của bạn: "
+                                    + rotNow.accelerometer + "/" + rotNow.userRotation
+                            : "Khóa xoay chưa về snapshot lúc Bật"))
+                return staleLightOut(out, gen);
+            boolean bankClean = devNow == 0 && adbNow == 0 && wifiNow == 0
+                    && !BankMode.isAccessibilityListed(app);
+            if (!markIfCurrent(gen, "bank_clean",
+                    deferDevOff ? "stopping" : bankClean ? "off" : "error",
+                    deferDevOff ? "Chờ đóng băng helper xong rồi tắt dev/ADB cho sạch ngân hàng"
+                            : bankClean ? "Máy sạch cho ngân hàng: dev/ADB/Trợ năng đã tắt (kiểm chứng thật)"
+                            : "Chưa sạch cho ngân hàng, xem dòng ADB/Trợ năng"))
+                return staleLightOut(out, gen);
+            if (stale(gen)) return staleLightOut(out, gen);
+            FloatingButton.stop(app);
+            if (AppState.idleActive) IdleOverlay.hideCompletely(app);
+            ScreenWake.release();
+            boolean dirtyBeforeHeavy = isDirty(app);
+            p.edit().putString(K_CLEAN_ERROR, err.toString()).apply();
+            AppState.audit(app, "CLEAN_OFF", "source=" + source + " err=" + err
+                    + " dev=" + getGlobal(app, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED)
+                    + " adb=" + getGlobal(app, Settings.Global.ADB_ENABLED)
+                    + " adbWifi=" + getGlobal(app, "adb_wifi_enabled")
+                    + " a11yListed=" + BankMode.isAccessibilityListed(app));
+            if (stale(gen)) return staleLightOut(out, gen);
+            if (dirtyBeforeHeavy || err.length() > 0) {
+                queueHeavy(app, source, gen);
+                heavyQueuedNow = true;
+            }
+            else {
+                // Đã sạch từ lần trước: vẫn đọc thật từng dòng, không ghi
+                // cho có. Dòng nào không khớp thì degraded + heavy thật.
+                boolean rowsClean = true;
+                rowsClean &= markProbedRow(app, gen, "hail", "hail", "frozen",
+                        "Hail đã đóng băng (suspended=true)");
+                rowsClean &= markProbedRow(app, gen, "termux", "termux", "frozen",
+                        "Termux đã đóng băng (suspended=true)");
+                rowsClean &= markProbedRow(app, gen, "virtual_display",
+                        "virtual_display", "off",
+                        "Màn hình ảo đã tắt (đọc lại DisplayManager)");
+                rowsClean &= markProbedRow(app, gen, "vlm", "vlm", "off",
+                        "VLM đã tắt (process không chạy)");
+                rowsClean &= markProbedRow(app, gen, "shizuku", "shizuku_bind", "off",
+                        "Đã ngắt bind Shizuku (shellReady=false)");
+                if (!markIfCurrent(gen, "tailscale", "off",
+                        PrivilegeManager.vpnActive(app) ? "VPN của bạn giữ nguyên" : "VPN đã tắt (kiểm chứng thật)"))
+                    return staleLightOut(out, gen);
+                if (rowsClean) {
+                    p.edit().putBoolean(K_CLEAN_VERIFIED, true)
+                        .putLong(K_CLEAN_AT, System.currentTimeMillis()).apply();
+                } else {
+                    p.edit().putBoolean(K_CLEAN_VERIFIED, false).apply();
+                    queueHeavy(app, source + "_rows_unverified", gen);
+                    heavyQueuedNow = true;
+                }
+            }
+            // ok CHỈ khi heavy đã verified thật (hoặc rowsClean
+            // đọc lại khớp ngay): heavy còn xếp hàng/chạy thì
+            // ok=false + heavyPending, không báo sạch giả.
+            boolean heavyPendingNow = heavyQueuedNow || heavyInFlight
+                    || heavyPendingGeneration.get() > 0;
+            // ok/cleanVerified chỉ khi KHÔNG còn heavy pending/
+            // in-flight của bất kỳ generation nào: rowsClean ngay
+            // mà heavy cũ còn chạy vẫn là chưa xong thật.
+            boolean verifiedNow = !heavyPendingNow
+                    && p.getBoolean(K_CLEAN_VERIFIED, false)
+                    && !isDirty(app);
+            out.put("ok", err.length() == 0 && verifiedNow
+                            && !heavyPendingNow)
+                    .put("cleanVerified", verifiedNow)
+                    .put("heavyPending", heavyPendingNow)
+                    .put("error", err.toString())
+                    .put("writeSecureSettings", writeSecure)
+                    .put("developmentSettingsEnabled",
+                            getGlobal(app, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED))
+                    .put("adbEnabled", getGlobal(app, Settings.Global.ADB_ENABLED))
+                    .put("adbWifiEnabled", getGlobal(app, "adb_wifi_enabled"))
+                    .put("accessibilityListed", BankMode.isAccessibilityListed(app))
+                    .put("freezeClean", freezeClean(app))
+                    .put("dirtyReasons", dirtyReasons(app))
+                    .put("shizukuBinderAlive",
+                            NearRootManager.binderAlive())
+                    .put("shizukuPermissionGranted",
+                            NearRootManager.permissionGranted())
+                    .put("shellReady", NearRootManager.shellReady())
+                    .put("heavyQueued", heavyPendingNow);
+        } catch (Exception e) {
+            AppState.audit(app, "CLEAN_OFF_FAILED", e.getClass().getSimpleName());
+            try { out.put("ok", false).put("error", e.getClass().getSimpleName()); }
+            catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    /** Ghi dòng theo probe thật; true nếu khớp đích. */
+    private static boolean markProbedRow(Context app, int gen,
+            String rowId, String probeId,
+            String wantState, String okDetail) {
+        JSONObject probe = ShutdownReceipt.probeItem(app, probeId);
+        String state = probe.optString("state", "unknown");
+        boolean ok = wantState.equals(state)
+                || ("frozen".equals(wantState) && "not_installed".equals(state));
+        if (!markIfCurrent(gen, rowId, ok ? "off" : "degraded",
+                ok ? okDetail
+                        : "Chưa kiểm chứng được: " + state + " · "
+                                + probe.optString("detail")))
+            return false;
+        return ok;
+    }
+
+    /**
+     * Đọc lại probe tối đa 5 giây như verifyRelease: khớp đích mới
+     * mark off, chưa khớp degraded (không off giả), stale giữa chừng
+     * trả -1 để heavy dừng hẳn không mark đè lượt bật mới.
+     * Trả 1=off kiểm chứng, 0=degraded, -1=stale.
+     */
+    private static int probeRowWait(Context app, int gen, String rowId,
+                                    String probeId, String wantState,
+                                    String okDetail) {
+        return probeRowWait(app, gen, rowId, probeId, wantState, okDetail, "");
+    }
+    private static int probeRowWait(Context app, int gen, String rowId,
+                                    String probeId, String wantState,
+                                    String okDetail, String cause) {
+        JSONObject probe = null;
+        for (int i = 0; i < 20; i++) {
+            if (stale(gen)) return -1;
+            probe = ShutdownReceipt.probeItem(app, probeId);
+            String state = probe.optString("state", "unknown");
+            if (wantState.equals(state)
+                    || ("frozen".equals(wantState)
+                            && "not_installed".equals(state))) {
+                if (!markIfCurrent(gen, rowId, "off", okDetail))
+                    return -1;
+                return 1;
+            }
+            try { Thread.sleep(250); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        if (!markIfCurrent(gen, rowId, "degraded",
+                "Chưa kiểm chứng được đã tắt: " + (probe == null ? "unknown"
+                        : probe.optString("state") + " · "
+                                + probe.optString("detail"))
+                        + (cause == null || cause.isEmpty() ? ""
+                                : " · nguyên nhân: " + cause)))
+            return -1;
+        return 0;
+    }
+
+    /** Phần nặng tuần tự một làn: đóng băng -> VD -> ngắt bind -> VPN.
+     *  Trước TỪNG bước nặng và từng mark đều kiểm stale(gen): Tắt->Bật
+     *  nhanh thì heavy cũ dừng, không đóng băng/ngắt VPN/mark đè. */
+    private static void queueHeavy(Context app, String source, int gen) {
+        synchronized (GEN_LOCK) {
+            // Generation đã bị Bật/enforce mới thay thế trước khi
+            // xếp hàng: bỏ, không hồi sinh heavy stale. Claim
+            // heavyInFlight nguyên tử trong cùng khối (enforce
+            // không còn khóa class nên hai lượt không cùng chạy).
+            if (gen != cleanGeneration.get()) return;
+            if (heavyInFlight) {
+                heavyPendingGeneration.accumulateAndGet(gen, Math::max);
+                return;
+            }
+            heavyInFlight = true;
+        }
+        LANE.execute(() -> {
+            StringBuilder err = new StringBuilder();
+            try {
+                if (stale(gen)) return;
+                // Đóng băng Hail/Termux một lượt canonical:
+                // freezePackages tự bật/bind Shizuku khi binder chết
+                // (light đã hoãn tắt dev + gỡ Trợ năng để còn đường
+                // chạm Start), xong teardown phần đã bật kể cả fail.
+                String[] freezePkgs = {"com.termux", "com.aistra.hail"};
+                for (String pkg : freezePkgs) {
+                    String row = "com.termux".equals(pkg)
+                            ? "termux" : "hail";
+                    JSONObject pkgProbe = NearRootManager
+                            .packageFreezeProbe(app, pkg);
+                    if (pkgProbe.optBoolean("verified")
+                            && !pkgProbe.optBoolean("installed", true)) {
+                        if (!markIfCurrent(gen, row, "off",
+                                "Chưa cài, không có gì để đóng băng (probe NameNotFound)"))
+                            return;
+                    } else if (!markIfCurrent(gen, row, "stopping",
+                            "Đang đóng băng (tự bật Shizuku nếu binder chết), chờ kiểm chứng suspended…")) {
+                        return;
+                    }
+                }
+                String freezeBatchErr = "";
+                JSONObject freezeResults = new JSONObject();
+                try {
+                    if (stale(gen)) return;
+                    JSONObject batch = NearRootManager.freezePackages(
+                            app, freezePkgs, () -> stale(gen));
+                    freezeResults = batch.optJSONObject("results");
+                    if (freezeResults == null)
+                        freezeResults = new JSONObject();
+                    if (!batch.optBoolean("ok", false))
+                        freezeBatchErr = batch.optString("error",
+                                "freeze_failed");
+                } catch (Exception e) {
+                    freezeBatchErr = e.getClass().getSimpleName()
+                            + ":" + e.getMessage();
+                }
+                if (stale(gen)) return;
+                for (String pkg : freezePkgs) {
+                    String row = "com.termux".equals(pkg)
+                            ? "termux" : "hail";
+                    JSONObject pkgProbe = NearRootManager
+                            .packageFreezeProbe(app, pkg);
+                    if (pkgProbe.optBoolean("verified")
+                            && !pkgProbe.optBoolean("installed", true))
+                        continue;
+                    JSONObject r = freezeResults.optJSONObject(pkg);
+                    String freezeErr = r != null
+                            && !r.optString("error").isEmpty()
+                            ? r.optString("error") : freezeBatchErr;
+                    // Off chỉ khi probe đọc lại suspended=true/
+                    // not_installed, không tin ok lệnh freeze.
+                    int probed = probeRowWait(app, gen, row, row,
+                            "frozen",
+                            "Đã đóng băng (probe suspended=true)",
+                            freezeErr);
+                    if (probed < 0) return;
+                    if (probed == 0) err.append("freeze_unverified_")
+                            .append(pkg).append(";")
+                            .append(freezeErr.isEmpty() ? ""
+                                    : freezeErr + ";");
+                }
+                if (stale(gen)) return;
+                if (!markIfCurrent(gen, "virtual_display", "stopping",
+                        "Đang đóng màn hình ảo, chờ kiểm chứng…")) return;
+                String vdCause = "";
+                try {
+                    if (stale(gen)) return;
+                    // Probe trước: VD đã tắt thì không bind shell/
+                    // spawn bridge chỉ để release cái không tồn tại
+                    // (binder chết từng làm bước này lỗi generic).
+                    boolean vdOn = !"off".equals(ShutdownReceipt
+                            .probeItem(app, "virtual_display")
+                            .optString("state"));
+                    if (vdOn) {
+                        NearRootManager.virtualDisplay(app,
+                                new JSONObject().put("action", "release"));
+                    }
+                } catch (Exception e) {
+                    // Lệnh release lỗi/thiếu displayId không kết luận:
+                    // probe DisplayManager bên dưới mới là bằng chứng,
+                    // nguyên nhân vẫn ghi vào dòng degraded nếu probe fail.
+                    vdCause = e.getClass().getSimpleName() + ":" + e.getMessage();
+                }
+                int vd = probeRowWait(app, gen, "virtual_display",
+                        "virtual_display", "off",
+                        "Màn hình ảo đã đóng (đọc lại DisplayManager)", vdCause);
+                if (vd < 0) return;
+                if (vd == 0) err.append("vd_release_unverified;");
+                if (stale(gen)) return;
+                if (!markIfCurrent(gen, "vlm", "stopping",
+                        "Đang tắt VLM…")) return;
+                String vlmCause = "";
+                try {
+                    if (stale(gen)) return;
+                    LocalModel.cancelVlm(app);
+                } catch (Exception e) {
+                    vlmCause = e.getClass().getSimpleName() + ":" + e.getMessage();
+                }
+                int vlm = probeRowWait(app, gen, "vlm", "vlm", "off",
+                        "VLM đã tắt (process không chạy), xóa ảnh tạm", vlmCause);
+                if (vlm < 0) return;
+                if (vlm == 0) err.append("vlm_off_unverified;");
+                if (stale(gen)) return;
+                if (!markIfCurrent(gen, "shizuku", "stopping",
+                        "Đang ngắt bind Shizuku…")) return;
+                String unbindCause = "";
+                try {
+                    if (stale(gen)) return;
+                    NearRootManager.unbind(app);
+                } catch (Exception e) {
+                    unbindCause = e.getClass().getSimpleName() + ":" + e.getMessage();
+                }
+                // binderAlive là server Shizuku, không phải bind của Aegis:
+                // off chỉ khi probe shellReady=false.
+                int shizuku = probeRowWait(app, gen, "shizuku",
+                        "shizuku_bind", "off",
+                        "Đã ngắt bind của Aegis (shellReady=false; "
+                                + "server Shizuku không tự tắt)", unbindCause);
+                if (shizuku < 0) return;
+                if (shizuku == 0) err.append("shizuku_unbind_unverified;");
+                // Freeze + ngắt bind xong mới tắt dev/ADB/Gỡ lỗi Wi-Fi
+                // + gỡ Trợ năng (light đã hoãn cả hai khi chưa đóng
+                // băng xong để còn đường tự bật Shizuku). Freeze fail
+                // cũng dọn ở đây: sạch tối đa, lỗi freeze giữ nguyên
+                // trong err/cleanVerified=false, không để dev/Trợ
+                // năng bật ngầm. Ghi 0 rồi đọc lại thật.
+                if (stale(gen)) return;
+                if (BankMode.hasWriteSecureSettings(app)) {
+                    if (!putGlobal(app, "adb_wifi_enabled", 0))
+                        err.append("adb_wifi_off_failed;");
+                    if (!putGlobal(app, Settings.Global.ADB_ENABLED, 0))
+                        err.append("adb_off_failed;");
+                    if (!putGlobal(app,
+                            Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0))
+                        err.append("dev_off_failed;");
+                    if (!BankMode.setAccessibilityEnabled(app, false))
+                        err.append("accessibility_remove_failed;");
+                } else {
+                    err.append("no_write_secure_settings_cannot_clean;");
+                }
+                if (stale(gen)) return;
+                try {
+                    ControlAccessibilityService svc =
+                            AppState.accessibility;
+                    if (svc != null) svc.disableSelf();
+                } catch (Exception ignored) {}
+                if (BankMode.isAccessibilityListed(app))
+                    err.append("accessibility_still_listed_readback;");
+                int devNow = getGlobal(app,
+                        Settings.Global.DEVELOPMENT_SETTINGS_ENABLED);
+                int adbNow = getGlobal(app, Settings.Global.ADB_ENABLED);
+                int wifiNow = getGlobal(app, "adb_wifi_enabled");
+                boolean devOff = devNow == 0 && adbNow == 0 && wifiNow == 0;
+                if (!markIfCurrent(gen, "adb", devOff ? "off" : "error",
+                        devOff ? "Nhà phát triển/ADB/Gỡ lỗi Wi-Fi đã tắt sau đóng băng (đọc lại 0/0/0)"
+                                : "Chưa tắt hết sau đóng băng: nhà phát triển/ADB/Gỡ lỗi Wi-Fi = "
+                                        + devNow + "/" + adbNow + "/" + wifiNow))
+                    return;
+                boolean bankCleanNow = devOff
+                        && !BankMode.isAccessibilityListed(app);
+                if (!markIfCurrent(gen, "bank_clean",
+                        bankCleanNow ? "off" : "error",
+                        bankCleanNow ? "Máy sạch cho ngân hàng: dev/ADB/Trợ năng đã tắt (kiểm chứng thật)"
+                                : "Chưa sạch cho ngân hàng, xem dòng ADB/Trợ năng"))
+                    return;
+                if (!devOff) err.append("dev_adb_not_off_readback;");
+                // VPN: chỉ ngắt khi Aegis đã bật Tailscale; của Hào thì giữ.
+                if (stale(gen)) return;
+                SharedPreferences p = prefs(app);
+                boolean aegisTurnedVpnOn = p.getBoolean(K_BOOT_TAILSCALE_ON, false)
+                        && !p.getBoolean(K_BOOT_PREV_VPN, false);
+                if (aegisTurnedVpnOn && PrivilegeManager.vpnActive(app)) {
+                    if (stale(gen)) return;
+                    try {
+                        Intent i = new Intent("com.tailscale.ipn.DISCONNECT_VPN");
+                        i.setPackage(PrivilegeManager.PKG_TAILSCALE);
+                        app.sendBroadcast(i);
+                    } catch (Exception ignored) {}
+                    // Broadcast async: chờ đọc lại VPN tắt thật tối đa 5s.
+                    for (int i = 0; i < 20 && PrivilegeManager.vpnActive(app); i++) {
+                        if (stale(gen)) return;
+                        try { Thread.sleep(250); }
+                        catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                }
+                if (stale(gen)) return;
+                boolean vpnNow = PrivilegeManager.vpnActive(app);
+                boolean vpnDegraded = aegisTurnedVpnOn && vpnNow;
+                // VPN chưa ngắt thật thì giữ cờ sở hữu để lượt sau ngắt
+                // tiếp + biên nhận không coi là VPN của Hào; ngắt thật
+                // (hoặc không phải của Aegis) mới xóa cờ.
+                synchronized (GEN_LOCK) {
+                    if (stale(gen)) return;
+                    if (!vpnDegraded)
+                        p.edit().putBoolean(K_BOOT_TAILSCALE_ON, false)
+                                .apply();
+                }
+                if (!markIfCurrent(gen, "tailscale",
+                        vpnDegraded ? "degraded" : "off",
+                        aegisTurnedVpnOn
+                                ? (vpnNow ? "Đã gửi ngắt VPN nhưng VPN vẫn còn nối (chưa kiểm chứng tắt)"
+                                        : "VPN Aegis bật đã ngắt (kiểm chứng thật)")
+                                : (vpnNow ? "VPN của bạn giữ nguyên, Aegis không đụng"
+                                        : "VPN đã tắt (kiểm chứng thật)")))
+                    return;
+                if (vpnDegraded) err.append("tailscale_still_on;");
+                if (stale(gen)) return;
+                // cleanVerified chỉ khi đọc lại thật đủ mọi mục nặng,
+                // không suy từ err rỗng một mình.
+                boolean clean = err.length() == 0
+                        && getGlobal(app, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == 0
+                        && getGlobal(app, Settings.Global.ADB_ENABLED) == 0
+                        && getGlobal(app, "adb_wifi_enabled") == 0
+                        && !BankMode.isAccessibilityListed(app)
+                        && freezeClean(app)
+                        && !NearRootManager.shellReady()
+                        && "off".equals(ShutdownReceipt.probeItem(app,
+                                "virtual_display").optString("state"))
+                        && "off".equals(ShutdownReceipt.probeItem(app,
+                                "vlm").optString("state"))
+                        && !p.getBoolean("helper_active", false);
+                synchronized (GEN_LOCK) {
+                    if (stale(gen)) return;
+                    p.edit().putBoolean(K_CLEAN_VERIFIED, clean)
+                            .putLong(K_CLEAN_AT,
+                                    System.currentTimeMillis())
+                            .putString(K_CLEAN_ERROR, err.toString())
+                            .apply();
+                }
+                AppState.audit(app, "CLEAN_OFF_HEAVY",
+                        "source=" + source + " clean=" + clean + " err=" + err);
+            } finally {
+                int pending;
+                synchronized (GEN_LOCK) {
+                    heavyInFlight = false;
+                    pending = heavyPendingGeneration.getAndSet(0);
+                    // Chỉ chạy pending còn là generation hiện tại;
+                    // pending của lượt tắt đã bị Bật thay thế thì
+                    // bỏ, không hồi sinh (quyết định nguyên tử với
+                    // cancel; queueHeavy tự kiểm lại gen).
+                    if (!(pending > gen
+                            && pending == cleanGeneration.get()))
+                        pending = 0;
+                }
+                if (pending > 0)
+                    queueHeavy(app, source + "_pending", pending);
+            }
+        });
+    }
+
+    public static JSONObject status(Context ctx) throws Exception {
+        SharedPreferences p = prefs(ctx);
+        boolean heavyPending = heavyInFlight
+                || heavyPendingGeneration.get() > 0;
+        JSONArray reasons = dirtyReasons(ctx);
+        boolean cleanVerified = p.getBoolean(K_CLEAN_VERIFIED, false)
+                && !heavyPending && reasons.length() == 0;
+        return new JSONObject()
+                .put("cleanVerified", cleanVerified)
+                .put("heavyPending", heavyPending)
+                .put("cleanAt", p.getLong(K_CLEAN_AT, 0))
+                .put("lastError", p.getString(K_CLEAN_ERROR, ""))
+                .put("dirty", reasons.length() > 0 || heavyPending)
+                .put("dirtyReasons", reasons)
+                .put("nextActionVi", cleanVerified
+                        ? "Máy sạch đã kiểm chứng"
+                        : heavyPending
+                        ? "Đang dọn phần nặng, chờ kiểm chứng từng mục"
+                        : "Chạy CleanOff/freeze-helpers khi có Wi-Fi "
+                                + "+ Trợ năng để tự bật Shizuku đóng "
+                                + "băng, hoặc xem dirtyReasons/lastError")
+                .put("heavyInFlight", heavyInFlight)
+                .put("cleanGeneration", cleanGeneration.get())
+                .put("developmentSettingsEnabled",
+                        getGlobal(ctx, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED))
+                .put("adbEnabled", getGlobal(ctx, Settings.Global.ADB_ENABLED))
+                .put("adbWifiEnabled", getGlobal(ctx, "adb_wifi_enabled"))
+                .put("accessibilityListed", BankMode.isAccessibilityListed(ctx))
+                .put("helperActive", p.getBoolean("helper_active", false))
+                .put("freezeClean", freezeClean(ctx))
+                .put("vpnActive", PrivilegeManager.vpnActive(ctx));
+    }
+}

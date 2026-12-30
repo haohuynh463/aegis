@@ -1,0 +1,36 @@
+# Secrets / local config — never commit
+config.json
+relay-config.json
+*.keystore
+*.jks
+.env
+.env.*
+!.env.example
+# Build outputs / binaries
+build-work/
+dist/
+*.apk
+*.aab
+*.idsig
+*.so
+libs/shizuku/*.aar
+helpers/*.apk
+# Models / large components
+local-ai/
+*.gguf
+*.onnx
+*.tar.bz2
+# Evidence / logs / private captures
+evidence*/
+floating-*/
+icon-*-frames/
+hyperos4-custom/
+*.log
+*.mp4
+*.png
+*.jpg
+*.jpeg
+*.webp
+.aegis-progress-state.json*
+__pycache__/
+*.pyc
