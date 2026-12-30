@@ -75,6 +75,9 @@ public final class FloatingButton {
     // Khối "Sắp làm" riêng, nền/chữ mờ hơn khối "Đang làm"
     // (detailText) để mắt tách hai khối ngay, không rối 3 dòng.
     private static TextView detailNext;
+    // Khung "Dữ kiện cũ" riêng, tách hẳn khối Đang làm (Hào
+    // 30/12/2026): dòng stale không nằm chung khung việc đang làm.
+    private static TextView detailStale;
     private static TextView detailMeta;
     private static EditText input;
     private static TextView status;
@@ -2867,11 +2870,26 @@ public final class FloatingButton {
         // Watchdog stale: pha đang chạy mà >15s không sự kiện thật
         // thì nói rõ ngay trên bubble, icon không đơ im lặng.
         long staleMs = System.currentTimeMillis() - lastProgressMs;
-        if (staleMs > 60000 && !"idle".equals(state)) {
-            detailText.setText("Dữ kiện cũ " + (staleMs / 1000)
-                    + " s, chưa có sự kiện mới\n" + bubbleDetail);
-            metaLine += " · stale " + (staleMs / 1000) + " s";
-        } else if (isAnimatedState(state) && staleMs > 15000)
+        if (detailStale != null) {
+            boolean stale = staleMs > 60000 && !"idle".equals(state);
+            detailStale.setVisibility(stale ? View.VISIBLE : View.GONE);
+            if (stale) {
+                // Khung riêng màu hổ phách, tách hẳn khối Đang làm
+                // bên dưới (không ghi đè chữ Đang làm nữa).
+                detailStale.setText("Dữ kiện cũ " + (staleMs / 1000)
+                        + " s, chưa có sự kiện mới");
+                GradientDrawable staleBg = new GradientDrawable();
+                staleBg.setColor(Color.argb(40, 251, 191, 36));
+                staleBg.setCornerRadius(dp(detailBubble.getContext(), 10));
+                staleBg.setStroke(Math.max(1,
+                        dp(detailBubble.getContext(), 1)),
+                        Color.argb(180, 251, 191, 36));
+                detailStale.setBackground(staleBg);
+                metaLine += " · stale " + (staleMs / 1000) + " s";
+            }
+        }
+        if (!(staleMs > 60000 && !"idle".equals(state))
+                && isAnimatedState(state) && staleMs > 15000)
             metaLine += " · chưa có sự kiện mới " + (staleMs / 1000) + " s";
         // Mất relay: hiện rõ mất kết nối/chờ đồng bộ + giây stale,
         // sự kiện local vẫn hiện bình thường (không đơ giả).
@@ -4009,6 +4027,18 @@ public final class FloatingButton {
         detailTitle.setTextColor(Color.rgb(241,245,249)); detailTitle.setTextSize(13);
         detailTitle.setTypeface(Typeface.DEFAULT_BOLD); detailTitle.setEllipsize(null);
         detailBubble.addView(detailTitle);
+        detailStale = new TextView(base);
+        detailStale.setTextColor(Color.rgb(251,191,36));
+        detailStale.setTextSize(12);
+        detailStale.setTypeface(Typeface.DEFAULT_BOLD);
+        detailStale.setEllipsize(null);
+        detailStale.setPadding(dp(base,8), dp(base,6), dp(base,8), dp(base,6));
+        detailStale.setVisibility(View.GONE);
+        LinearLayout.LayoutParams staleLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        staleLp.topMargin = dp(base,6);
+        detailBubble.addView(detailStale, staleLp);
         detailText = new TextView(base);
         detailText.setTextColor(Color.rgb(241,245,249)); detailText.setTextSize(12);
         detailText.setEllipsize(null);
@@ -5171,7 +5201,7 @@ public final class FloatingButton {
         }
         bubbleGeneration++;
         if (pendingSingleTap != null) { main.removeCallbacks(pendingSingleTap); pendingSingleTap = null; }
-        root = null; attachOwner = null; circle = null; idleButton = null; cancelButton = null; confirmButton = null; actionRow = null; cancelDesiredVisible = false; cancelVisibilityGeneration++; badge = null; panel = null; input = null; status = null; statusCard = null; journalView = null; journalScroll = null; helperView = null; helperList = null; helperScroll = null; confirmText = null; confirmScroll = null; panelTitle = null; confirmInFlightId = ""; panelPageFrame = null; pageTabs = null; journalTab = null; helperTab = null; agentsTab = null; agentsList = null; agentsScroll = null; statusIcon = null; orbView = null; statusOrb = null; statusElapsed = null; iconView = null; detailBubble = null; bubbleScroll = null; bubbleRoot = null; topRowView = null; panelDivider = null; inputRowView = null; bubbleParams = null; bubbleArrow = null; detailTitle = null; detailText = null; detailNext = null; detailMeta = null; main.removeCallbacks(heartbeat);
+        root = null; attachOwner = null; circle = null; idleButton = null; cancelButton = null; confirmButton = null; actionRow = null; cancelDesiredVisible = false; cancelVisibilityGeneration++; badge = null; panel = null; input = null; status = null; statusCard = null; journalView = null; journalScroll = null; helperView = null; helperList = null; helperScroll = null; confirmText = null; confirmScroll = null; panelTitle = null; confirmInFlightId = ""; panelPageFrame = null; pageTabs = null; journalTab = null; helperTab = null; agentsTab = null; agentsList = null; agentsScroll = null; statusIcon = null; orbView = null; statusOrb = null; statusElapsed = null; iconView = null; detailBubble = null; bubbleScroll = null; bubbleRoot = null; topRowView = null; panelDivider = null; inputRowView = null; bubbleParams = null; bubbleArrow = null; detailTitle = null; detailText = null; detailNext = null; detailStale = null; detailMeta = null; main.removeCallbacks(heartbeat);
         expanded = false;
     }
 

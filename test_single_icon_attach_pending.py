@@ -57,5 +57,10 @@ check("Bootstrap dedupe degraded/error lặp",
       '"degraded".equals(state)' in mark.split("comp.state = state;")[0]
       and '"error".equals(state)' in mark.split("comp.state = state;")[0])
 
+AL = (ROOT / "app/src/main/java/vn/hao/phonecontrol/AegisLogic.java").read_text(encoding="utf-8")
+check("active window 360s checkpoint+grace", "AGENT_ACTIVE_MS = 360000L" in AL)
+check("stale khung riêng tách Đang làm",
+      "detailStale.setText(\"Dữ kiện cũ" in FB
+      and 'detailText.setText("Dữ kiện cũ' not in FB)
 print(f"{sum(results)}/{len(results)} đạt")
 sys.exit(0 if all(results) else 1)

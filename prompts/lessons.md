@@ -329,3 +329,7 @@ Lead + Code2 (Android/icon/panel; helper/AI/playbook), UI2 (màn hình chính/b�
   tiếp (sweepOrphan), không null root/bubble trực tiếp. Bubble che
   checklist do degraded/error lặp emit retrying mỗi ~2s xen helper_on:
   Bootstrap mark dedupe cả degraded/error cùng state+detail.
+- 30/12/2026 Danh sách AI tất cả off sai: AGENT_ACTIVE_MS 45s ngắn hơn
+  checkpoint 5 phút/bước build dài; nâng 360s (5 phút + grace). Dòng
+  "Dữ kiện cũ" phải khung riêng hổ phách tách khối Đang làm, không ghi
+  đè chữ trong khung Đang làm.

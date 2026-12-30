@@ -279,7 +279,7 @@ check("4 confirm visible=bounds cùng predicate",
 check("5 startedAt done lặp/heartbeat>45 logic thuần + caller",
       "agentStartedAtResets(" in (ROOT/"app/src/main/java/vn/hao/phonecontrol/AgentRegistry.java").read_text()
       and "prevTerminal && newTerminal) return false" in AL
-      and "nowMs - prevLastSeenMs > AGENT_ACTIVE_MS" in AL)
+      and "nowMs - prevLastSeenMs > AGENT_STALE_RESET_MS" in AL)
 
 # ---- 6 endHelper bank giữa chừng + freeze probe ----
 end = PM.split("private static synchronized JSONObject endHelperInternal")[1].split("private static JSONObject bankGuardEnd")[0]
