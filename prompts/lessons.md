@@ -286,3 +286,8 @@ Lead + Code2 (Android/icon/panel; helper/AI/playbook), UI2 (màn hình chính/b�
 - Emulator Tier A scripts/emulator-ui.sh trong Actions KVM thay smoke:
   bật AI thật, overlay/a11y, token adb root, progress done giữ, panel
   3 tab tap thật theo bounds statusJson, artifact status/dump/screenshot.
+
+## 0.9.115 bổ sung (crash tắt + Tailscale + checklist)
+- Crash khi tắt (0.9.113, chưa logcat thật): CrashGuard ghi aegis-crash.json rồi chuyển handler mặc định (không nuốt); từng bước đường tắt cô lập Throwable + audit STOP_STEP_FAIL, bước còn lại vẫn chạy. Emulator regression tắt->bật->tắt, process sống.
+- Tailscale ownership canonical duy nhất tailscale_owned_by_aegis + snapshot prev lúc Bật: owned chỉ khi nối thật, tắt ngắt + đọc lại tắt mới xóa ownership, prev-on của Hào giữ/khôi phục, dirtyReasons tailscale_still_on_owned_by_aegis/tailscale_prev_on_not_restored, cleanVerified gồm tailscaleTargetReached.
+- Checklist 14 dòng là một phần menu chính, luôn hiện trạng thái thật (reconcileChecklist probe ngoài transition), gọn, lỗi/kẹt đúng dòng, animation stagger/progress; không tự thu, chỉ thu tay.
