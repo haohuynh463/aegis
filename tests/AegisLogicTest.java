@@ -45,9 +45,9 @@ public final class AegisLogicTest {
                 true, "Debug", "processing", 3, 4, 181000, "Build", "processing"));
         check("stuck luôn nhận", AegisLogic.acceptMainPhase(
                 true, "Debug", "processing", 3, 4, 5000, "Build", "stuck"));
-        // Agent active heartbeat 45s
-        check("agent active heartbeat tươi", AegisLogic.agentActive("processing", t0, t0 + 44000));
-        check("agent tắt mất heartbeat", !AegisLogic.agentActive("processing", t0, t0 + 46000));
+        // Agent active heartbeat 360s (checkpoint 5 phút + grace)
+        check("agent active heartbeat tươi", AegisLogic.agentActive("processing", t0, t0 + 359000));
+        check("agent tắt mất heartbeat", !AegisLogic.agentActive("processing", t0, t0 + 361000));
         check("agent done tắt", !AegisLogic.agentActive("done", t0, t0));
         // % bước con mịn: completed 0/4 + sub 3/7 -> 11%, không kẹt 0%
         check("percent bước con 0/4 sub3/7=11", AegisLogic.progressPercent(0, 4, 3, 7) == 11);
@@ -703,6 +703,202 @@ public final class AegisLogicTest {
                         "processing", t0, t0 + 9000, 1)
                 && !AegisLogic.phaseQueueHeadStale(
                         "done", t0, t0 + 9000, 2));
+
+        // 0.9.118 (1): dev-options foreground -> systemHidden thật.
+        check("dev-options DevelopmentSettingsActivity ẩn",
+                AegisLogic.isDevOptionsForeground(
+                        "com.android.settings",
+                        "com.android.settings.Settings$DevelopmentSettingsActivity")
+                && AegisLogic.systemHiddenNext(false,
+                        "com.android.settings",
+                        "com.android.settings.Settings$DevelopmentSettingsActivity"));
+        check("dev-options fragment Development ẩn",
+                AegisLogic.isDevOptionsForeground(
+                        "com.android.settings",
+                        "com.android.settings.development.DevelopmentSettingsDashboardFragment"));
+        check("settings thường không ẩn",
+                !AegisLogic.isDevOptionsForeground(
+                        "com.android.settings",
+                        "com.android.settings.Settings$WifiSettingsActivity")
+                && !AegisLogic.systemHiddenNext(true,
+                        "com.android.settings",
+                        "com.android.settings.Settings$WifiSettingsActivity"));
+        check("package khác class Development không ẩn, thoát hiện lại",
+                !AegisLogic.isDevOptionsForeground(
+                        "com.example.app",
+                        "com.example.DevelopmentSettingsActivity")
+                && !AegisLogic.systemHiddenNext(true,
+                        "com.miui.home",
+                        "com.miui.home.launcher.Launcher"));
+        check("dialog con trong dev-options giữ ẩn, không nhấp nháy",
+                AegisLogic.systemHiddenNext(true,
+                        "com.android.settings",
+                        "android.app.AlertDialog")
+                && AegisLogic.systemHiddenNext(true,
+                        "com.android.settings", "")
+                && !AegisLogic.systemHiddenNext(false,
+                        "com.android.settings",
+                        "android.app.AlertDialog"));
+        // 0.9.118 (2): mã lỗi thô -> câu thân thiện, câu thường giữ.
+        String freezeVi = AegisLogic.friendlyErrorVi(
+                "freeze_failed:adb_pairing_required_needs_user_code");
+        check("freeze+pairing thân thiện không mã thô",
+                freezeVi.contains("ghép ADB")
+                && freezeVi.contains("mã 6 số")
+                && !freezeVi.contains("freeze_failed")
+                && !freezeVi.contains("adb_pairing"));
+        String certVi = AegisLogic.friendlyErrorVi(
+                "CertificateException:Subject class type invalid");
+        check("CertificateException thân thiện không mã thô",
+                certVi.startsWith("Chứng chỉ")
+                && !certVi.contains("CertificateException")
+                && !certVi.contains("Subject class"));
+        check("mã thô cuối câu thường giữ đầu thay đuôi",
+                AegisLogic.friendlyErrorVi(
+                        "Termux chưa đóng băng · freeze_failed:adb_pairing_required_needs_user_code")
+                        .startsWith("Termux chưa đóng băng")
+                && !AegisLogic.friendlyErrorVi(
+                        "Termux chưa đóng băng · freeze_failed:x")
+                        .contains("freeze_failed"));
+        check("câu tiếng Việt thường giữ nguyên",
+                "Đang kiểm chứng kết quả thật".equals(
+                        AegisLogic.friendlyErrorVi(
+                                "Đang kiểm chứng kết quả thật"))
+                && "Cài bản cập nhật install_0.9.118".equals(
+                        AegisLogic.friendlyErrorVi(
+                                "Cài bản cập nhật install_0.9.118"))
+                && "".equals(AegisLogic.friendlyErrorVi("")));
+        check("mã lạ thân thiện chung không lộ mã",
+                !AegisLogic.friendlyErrorVi("some_unknown_failure_code")
+                        .contains("some_unknown")
+                && AegisLogic.looksLikeRawErrorCode(
+                        "freeze_failed:x")
+                && !AegisLogic.looksLikeRawErrorCode(
+                        "Đang làm việc thật"));
+
+        // 0.9.118 bổ sung: mở panel Nhật ký cuộn dòng mới nhất.
+        check("mở panel lần đầu cuộn dòng mới nhất",
+                AegisLogic.journalScrollToLatestOnOpen(
+                        false, 0, 0, t0, false, false));
+        check("mở lại không xem lịch sử cuộn mới nhất",
+                AegisLogic.journalScrollToLatestOnOpen(
+                        false, t0, t0, t0 + 60000, false, false));
+        check("đang xem lịch sử chưa thả 5s giữ vị trí",
+                !AegisLogic.journalScrollToLatestOnOpen(
+                        false, t0, t0, t0 + 4999, true, false)
+                && !AegisLogic.journalScrollToLatestOnOpen(
+                        true, 0, 0, t0, true, false)
+                && !AegisLogic.journalScrollToLatestOnOpen(
+                        false, t0, t0, t0 + 9000, true, true));
+        check("thả tay đủ 5s mở lại cuộn mới nhất",
+                AegisLogic.journalScrollToLatestOnOpen(
+                        false, t0, t0, t0 + 5000, true, false));
+        // 0.9.118 bổ sung: Nhật ký mở app -> kiểm chứng đúng
+        // thứ tự seq dù render/async đưa kiểm chứng tới trước,
+        // và gom dòng trùng liên tiếp không nuốt lỗi/đổi pha.
+        java.util.List<AegisLogic.JournalEntry> jd =
+                AegisLogic.journalDisplay(java.util.Arrays.asList(
+                    new AegisLogic.JournalEntry(0, 12, t0 + 2000,
+                            "Aegis", "verifying",
+                            "Kiểm chứng app đã mở", "", 1, 1, 0),
+                    new AegisLogic.JournalEntry(1, 11, t0 + 1000,
+                            "Aegis", "waiting_app", "Đang mở app",
+                            "", 1, 1, 0)));
+        check("nhật ký mở app trước kiểm chứng theo seq",
+                jd.size() == 2 && jd.get(0).seq == 11
+                && jd.get(1).seq == 12);
+        java.util.List<AegisLogic.JournalEntry> jc =
+                AegisLogic.journalDisplay(java.util.Arrays.asList(
+                    new AegisLogic.JournalEntry(0, 1, t0, "Code-Main",
+                            "executing", "Build APK", "", 3, 6, 2),
+                    new AegisLogic.JournalEntry(1, 2, t0 + 5000,
+                            "Code-Main", "executing", "Build APK",
+                            "", 3, 6, 2),
+                    new AegisLogic.JournalEntry(2, 3, t0 + 9000,
+                            "Code-Main", "executing", "Build APK",
+                            "", 3, 6, 2),
+                    new AegisLogic.JournalEntry(3, 4, t0 + 10000,
+                            "Code-Main", "stuck", "Build APK",
+                            "build_failed", 3, 6, 2),
+                    new AegisLogic.JournalEntry(4, 5, t0 + 11000,
+                            "Code-Main", "stuck", "Build APK",
+                            "build_failed", 3, 6, 2),
+                    new AegisLogic.JournalEntry(5, 6, t0 + 12000,
+                            "Code-Main", "executing", "Đóng gói APK",
+                            "", 5, 6, 4),
+                    new AegisLogic.JournalEntry(6, 7, t0 + 13000,
+                            "UI-Device", "executing", "Đóng gói APK",
+                            "", 5, 6, 4),
+                    new AegisLogic.JournalEntry(7, 8, t0 + 14000,
+                            "Code-Main", "done", "Build xong",
+                            "", 6, 6, 6),
+                    new AegisLogic.JournalEntry(8, 9, t0 + 15000,
+                            "Code-Main", "done", "Build xong",
+                            "", 6, 6, 6)));
+        check("gom trùng liên tiếp ×3 giờ/bản mới nhất",
+                jc.size() == 7 && jc.get(0).repeat == 3
+                && jc.get(0).lastAtMs == t0 + 9000
+                && jc.get(0).lastIndex == 2);
+        check("không gom lỗi/terminal/agent khác/nội dung khác",
+                jc.get(1).repeat == 1 && jc.get(2).repeat == 1
+                && jc.get(3).title.equals("Đóng gói APK")
+                && jc.get(4).agent.equals("UI-Device")
+                && jc.get(5).repeat == 1 && jc.get(6).repeat == 1);
+        java.util.List<AegisLogic.JournalEntry> jaba =
+                AegisLogic.journalDisplay(java.util.Arrays.asList(
+                    new AegisLogic.JournalEntry(0, 1, t0, "Aegis",
+                            "waiting_app", "Đang mở app", "", 1, 1, 0),
+                    new AegisLogic.JournalEntry(1, 2, t0 + 1000,
+                            "Aegis", "verifying",
+                            "Kiểm chứng app đã mở", "", 1, 1, 0),
+                    new AegisLogic.JournalEntry(2, 3, t0 + 2000,
+                            "Aegis", "waiting_app", "Đang mở app",
+                            "", 1, 1, 0)));
+        check("A-B-A không gom qua pha khác, thứ tự giữ nguyên",
+                jaba.size() == 3 && jaba.get(0).seq == 1
+                && jaba.get(1).seq == 2 && jaba.get(2).seq == 3);
+        // Presence agent hệ thống: chỉ ONLINE/OFFLINE/STUCK.
+        check("presence online/offline/stuck",
+                "ONLINE".equals(AegisLogic.agentPresence(
+                        "processing", true, true))
+                && "OFFLINE".equals(AegisLogic.agentPresence(
+                        "done", false, true))
+                && "OFFLINE".equals(AegisLogic.agentPresence(
+                        "", false, false))
+                && "STUCK".equals(AegisLogic.agentPresence(
+                        "stuck", false, true)));
+        check("presenceState map + lạ rỗng",
+                "processing".equals(AegisLogic.presenceState("online"))
+                && "idle".equals(AegisLogic.presenceState("offline"))
+                && "stuck".equals(AegisLogic.presenceState("stuck"))
+                && "".equals(AegisLogic.presenceState("away")));
+        // Bỏ % hệ thống Lead: chỉ % thao tác máy.
+        check("không hiện % pha hệ thống Lead",
+                AegisLogic.displayPercent(true, false, 3, 6, 0, 0) == -1
+                && !AegisLogic.showStepPercent(true, false, 6));
+        check("hiện % bước thao tác máy",
+                AegisLogic.displayPercent(true, true, 1, 2, 0, 0) == 50
+                && AegisLogic.displayPercent(false, false, 1, 2, 0, 0) == 50
+                && AegisLogic.showStepPercent(false, true, 2));
+        // Nháp playbook fail-closed.
+        check("draft state machine + chỉ approved tự chạy",
+                "pending_approval".equals(AegisLogic.draftNextState(
+                        "draft", "submit"))
+                && "approved".equals(AegisLogic.draftNextState(
+                        "pending_approval", "approve"))
+                && "rejected".equals(AegisLogic.draftNextState(
+                        "pending_approval", "reject"))
+                && "".equals(AegisLogic.draftNextState(
+                        "draft", "approve"))
+                && !AegisLogic.draftCanAutoRun("pending_approval")
+                && !AegisLogic.draftCanAutoRun("draft")
+                && AegisLogic.draftCanAutoRun("approved")
+                && AegisLogic.DRAFT_REPEAT_THRESHOLD == 3);
+        check("slide AFK ngưỡng 80% thả sớm về 0",
+                !AegisLogic.afkShouldActivate(0.79f)
+                && AegisLogic.afkShouldActivate(0.8f)
+                && AegisLogic.afkReleaseProgress(0.79f) == 0f
+                && AegisLogic.afkReleaseProgress(0.8f) == 1f);
         System.out.println("ALL AEGIS LOGIC TESTS PASS (" + n + " checks)");
     }
 }

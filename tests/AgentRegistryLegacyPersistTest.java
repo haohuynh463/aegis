@@ -178,14 +178,14 @@ public final class AgentRegistryLegacyPersistTest {
 
             // Active/off realtime qua restart: lastSeen giữ
             // nguyên nên không tắt oan ngay khi mở lại, quá
-            // 45s không heartbeat mới mất tín hiệu, heartbeat
+            // 360s không heartbeat mới mất tín hiệu, heartbeat
             // mới bật lại, replay cũ không kéo lùi.
-            check("sau restart còn trong 45s: vẫn active",
-                    secondInstall.rowFor("Lead", t + 45000).active);
-            check("quá 45s không heartbeat: tắt mất tín hiệu",
-                    !secondInstall.rowFor("Lead", t + 45001).active
+            check("sau restart còn trong 360s: vẫn active",
+                    secondInstall.rowFor("Lead", t + 360000).active);
+            check("quá 360s không heartbeat: tắt mất tín hiệu",
+                    !secondInstall.rowFor("Lead", t + 360001).active
                     && "Tắt (mất tín hiệu)".equals(secondInstall
-                            .rowFor("Lead", t + 45001).stateVi));
+                            .rowFor("Lead", t + 360001).stateVi));
             secondInstall.update("Lead", "processing",
                     "Hợp nhất đợt mới", "Heartbeat mới",
                     "Đã giao việc", "Chờ báo cáo",

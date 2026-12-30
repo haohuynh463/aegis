@@ -180,7 +180,7 @@ check("confirm actionRow không rỗng",
 for needle in (
         "AegisLogic.bubbleVisibleAt",
         "secondaryIconRemoved",
-        "Danh sách AI",
+        '.put("panelTabs", new org.json.JSONArray().put("Nhật ký").put("Helper"))',
         "journalSpannable",
         "aegis-journal.jsonl",
         "drawPhoneOpGlyph",
@@ -222,6 +222,192 @@ for needle in (
         "synchronous_visibility_no_reflow_no_empty_action_row",
 ):
     check(f"static FB {needle[:48]}", needle in FB)
+# Bubble self-heal 0.9.117 (Debug-Emulator FAIL H1-H3 + UI churn):
+# position idempotent, lỗi bubble không nuốt, ensure probe/re-add
+# + gia hạn, cancel/alpha trước update, self-heal ~1s đúng 1 lần.
+for needle in (
+        "lastBubbleAttachError",
+        "bubbleSelfHealCount",
+        "lastBubbleSelfHealAction",
+        "private static void probeBubbleWindow()",
+        "private static String repairBubbleWindow(String reason)",
+        "private static void scheduleBubbleSelfHeal(final long intentId)",
+        "private static void extendBubbleWindow()",
+        "bubbleDetachIntentRecent",
+        "positionBubbleWindow(true)",
+        "if (unchanged && !force)",
+        '"BUBBLE_SELF_HEAL"',
+        '"BUBBLE_ATTACH_FAILED"',
+):
+    check(f"static bubble-heal {needle[:44]}", needle in FB)
+_show = FB[FB.index("private static void showDetailBubbleBriefly(long showMs)"):]
+_show = _show[:_show.index("private static void hideDetailBubbleNow")]
+check("show bubble cancel animator+alpha=1 trước update",
+      _show.index("bubbleRoot.animate().cancel()")
+      < _show.index("updateDetailBubble()")
+      and _show.index("bubbleRoot.setAlpha(1f)")
+      < _show.index("updateDetailBubble()")
+      and "scheduleBubbleSelfHeal(intentId)" in _show)
+_pos = FB[FB.index("private static void positionBubbleWindow(boolean force)"):]
+_pos = _pos[:_pos.index("private static String inferPhaseAgent")]
+check("position bubble idempotent không churn khi không đổi",
+      "bubbleParams.x == newX" in _pos
+      and "bubbleParams.y == newY" in _pos
+      and "bubbleParams.width == bubbleW" in _pos
+      and "bubbleParams.height == windowH" in _pos
+      and "childrenOk" in _pos
+      and _pos.index("if (unchanged && !force)")
+      < _pos.index("wm.updateViewLayout(bubbleRoot, bubbleParams)")
+      and "catch (Exception ignored) {}" not in _pos
+      and "lastBubbleAttachError" in _pos)
+# Regression PR#6 FAIL 05-done vòng 2: shrink cửa sổ bubble
+# 200->132 khi đang hiện làm frame WM rỗng global=False. Cửa sổ
+# chỉ tăng trong một lần hiện (windowH=max(height,bubbleH)),
+# newY theo windowH, body giữ bubbleH, ẩn mới reset
+# WRAP_CONTENT không updateViewLayout, diag bubbleContentHeight.
+check("bubble window không co khi hiện, body giữ bubbleH",
+      "int windowH = Math.max(bubbleParams.height, bubbleH);" in _pos
+      and "bubbleParams.height = windowH;" in _pos
+      and "bubbleParams.height = bubbleH;" not in _pos
+      and "params.y + dp(base, 32) - windowH / 2" in _pos
+      and "screenH - windowH - dp(base, 4)" in _pos
+      and "bubbleBody.getLayoutParams().height == bubbleH" in _pos
+      and "new LinearLayout.LayoutParams(bubbleContentW, bubbleH)" in _pos
+      and "bubbleContentHeight = bubbleH;" in _pos
+      and '.put("bubbleContentHeight", bubbleContentHeight)' in FB)
+_upd = FB[FB.index("private static void updateDetailBubble()"):]
+_upd = _upd[:_upd.index("int color = stateColor(state);")]
+check("ẩn bubble reset height WRAP_CONTENT không updateViewLayout",
+      "bubbleParams.height =\n                        WindowManager.LayoutParams.WRAP_CONTENT;"
+      in _upd
+      and "wm.updateViewLayout" not in _upd)
+# Regression PR#6 emulator FAIL 05-done (Debug-Emulator):
+_ext = FB[FB.index("private static void extendBubbleWindow()"):]
+_ext = _ext[:_ext.index("private static void auditBubble")]
+check("extend gen++ trước cancel, autoHidden=false sau cancel",
+      _ext.index("++bubbleGeneration")
+      < _ext.index("bubbleRoot.animate().cancel()")
+      < _ext.index("bubbleAutoHidden = false"))
+_intent = FB[FB.index("private static boolean bubbleIntentVisible"):]
+_intent = _intent[:_intent.index("private static void scheduleBubbleFade")]
+check("intent/detachIntent chặn userHidden không autoHidden",
+      _intent.count("!bubbleUserHidden") == 2
+      and "!bubbleAutoHidden" not in _intent
+      and "!expanded" in _intent and "!iconDragging" in _intent
+      and "!hiddenForCommand" in _intent
+      and "now - bubbleShownAtMs < bubbleShowMs" in _intent)
+_hide = FB[FB.index("private static void hideDetailBubbleNow()"):]
+_hide = _hide[:_hide.index("private static void updateDetailBubble")]
+check("hide đặt userHidden, show xóa userHidden",
+      "bubbleUserHidden = true" in _hide
+      and "bubbleUserHidden = false" in _show)
+_hb = FB[FB.index("private static final Runnable heartbeat"):]
+_hb = _hb[:_hb.index("private FloatingButton()")]
+check("heartbeat done probe bubble nhịp 1s",
+      'if ("done".equals(state)) probeBubbleWindow();' in _hb)
+_heal = FB[FB.index("private static void scheduleBubbleSelfHeal(final long intentId)"):]
+_heal = _heal[:_heal.index("private static void showDetailBubbleBriefly(long showMs)")]
+check("self-heal grace hẹn lại 500ms, healed chỉ khi repair thật",
+      "scheduleBubbleSelfHeal(intentId, 500)" in _heal
+      and _heal.index("scheduleBubbleSelfHeal(intentId, 500)")
+      < _heal.index("bubbleHealedIntentId = intentId")
+      and 'String action = repairBubbleWindow("self_heal")' in _heal
+      and _heal.index('repairBubbleWindow("self_heal")')
+      < _heal.index("bubbleHealedIntentId = intentId"))
+check("applyPhase duration theo stateName capture",
+      "bubbleShowMsForState(stateName)" in FB)
+check("statusJson bubble intent/generation/userHidden",
+      '.put("bubbleIntentId", bubbleIntentId)' in FB
+      and '.put("bubbleGeneration", bubbleGeneration)' in FB
+      and '.put("bubbleUserHidden", bubbleUserHidden)' in FB)
+check("addView bubble attach không nuốt lỗi",
+      "try { wm.addView(bubbleRoot, bubbleParams); } catch (Exception ignored) {}"
+      not in FB
+      and 'lastBubbleAttachError = "attach_addView:"' in FB)
+# Regression PR#6 FAIL 05-done head 0a61f2e: frame WM rỗng
+# loc[0,0] params[28,170], repair relayout lặp không leo thang.
+# 1) Đóng băng hình học khi VISIBLE+attached+dock không đổi:
+# freeze check đứng TRƯỚC mọi tính/resize, chỉ invalidate;
+# resize chỉ GONE->VISIBLE (reset khi ẩn) hoặc dock đổi.
+check("bubble đóng băng hình học, position chỉ invalidate",
+      "bubbleFrozenDockSide" in FB
+      and _pos.index("dockSide.equals(bubbleFrozenDockSide)")
+      < _pos.index("int bubbleContentW")
+      < _pos.index("wm.updateViewLayout(bubbleRoot, bubbleParams)")
+      and _pos.count("bubbleFrozenDockSide = dockSide;") >= 2
+      and 'bubbleFrozenDockSide = "";' in _upd
+      and '.put("bubbleGeometryFrozen",' in FB)
+# 2) Repair BadToken re-add (Debug FAIL head ee6cc9ba PR#6):
+# owner stale -> full reattach trước mọi remove; wm từ
+# live/appContext; re-add fresh params token=null giữ hình học;
+# attached owner sống ưu tiên relayout+toggle không remove,
+# chỉ remove khi relayout lỗi/detached; retry tối đa 1/intent.
+_rep = FB[FB.index("private static WindowManager.LayoutParams freshBubbleParams()"):]
+_rep = _rep[:_rep.index("private static void probeBubbleWindow")]
+check("freshBubbleParams token=null giữ hình học đóng băng",
+      "fresh.token = null;" in _rep
+      and "old.width, old.height" in _rep
+      and "fresh.gravity = old.gravity;" in _rep
+      and "fresh.x = old.x;" in _rep
+      and "fresh.y = old.y;" in _rep
+      and "bubbleParams = fresh;" in _rep)
+check("owner stale full reattach trước remove, wm live/appContext",
+      "TYPE_ACCESSIBILITY_OVERLAY" in _rep
+      and "(live == null || attachOwner != live)" in _rep
+      and _rep.index('auditBubble("owner_stale_full_reattach")')
+      < _rep.index("detach();")
+      < _rep.index("if (appContext != null) attach(appContext);")
+      < _rep.index("wm.removeViewImmediate(bubbleRoot)")
+      and "Context wmContext = live != null ? live : appContext;" in _rep
+      and "(WindowManager) bubbleRoot.getContext()" not in _rep)
+check("attached relayout fresh+requestLayout/invalidate+toggle, không leo thang remove",
+      _rep.index("wm.updateViewLayout(bubbleRoot, freshBubbleParams())")
+      < _rep.index("bubbleRoot.requestLayout();")
+      < _rep.index("bubbleRoot.invalidate();")
+      < _rep.index("bubbleRoot.setVisibility(View.INVISIBLE);")
+      < _rep.index("bubbleRoot.setVisibility(View.VISIBLE);")
+      and "_remove_readd_escalated" not in FB
+      and _rep.count("wm.removeViewImmediate(bubbleRoot)") == 1
+      and _rep.index("wm.updateViewLayout(bubbleRoot, freshBubbleParams())")
+      < _rep.index("wm.removeViewImmediate(bubbleRoot)")
+      and "detached_after_relayout" in _rep
+      and _rep.count("wm.addView(bubbleRoot, freshBubbleParams())") == 2
+      and "wm.addView(bubbleRoot, bubbleParams)" not in _rep)
+check("repair retry tối đa 1/intent",
+      "bubbleRepairIntentId != bubbleIntentId" in _rep
+      and "bubbleRepairStage = 0;" in _rep
+      and "if (bubbleRepairStage >= 1)" in _rep
+      and "_retry_exhausted_failed" in _rep
+      and _rep.index("bubbleRepairStage = 1;")
+      < _rep.index("wm.addView(bubbleRoot, freshBubbleParams())")
+      and '.put("bubbleRepairStage", bubbleRepairStage)' in FB)
+_probe = FB[FB.index("private static void probeBubbleWindow()"):]
+_probe = _probe[:_probe.index("private static void scheduleBubbleSelfHeal")]
+check("probe really-visible reset repair stage",
+      "bubbleRepairStage = 0;" in _probe
+      and 'repairBubbleWindow("ensure")' in _probe)
+# 3) wait-log emulator-ui: paramsW/H, contentHeight, userHidden,
+# intent/generation, selfHeal, attach errors; timeout chụp
+# screenshot + dumpsys window vào evidence.
+_emu = (ROOT / "scripts/emulator-ui.sh").read_text()
+_wait = _emu[_emu.index("def wait_for"):]
+_wait = _wait[:_wait.index("def progress")]
+check("emulator wait-log đủ diag bubble + timeout evidence",
+      all(s in _wait for s in (
+          "paramsW=", "paramsH=", "contentHeight=", "userHidden=",
+          "intent=", "generation=", "selfHeal=", "attachError=",
+          '"bubbleParamsWidth"', '"bubbleParamsHeight"',
+          '"bubbleContentHeight"', '"bubbleUserHidden"',
+          '"bubbleIntentId"', '"bubbleGeneration"',
+          '"bubbleSelfHealCount"', '"lastBubbleSelfHealAction"',
+          '"lastBubbleAttachError"',
+          'shot(f"{name}-timeout")',
+          '"dumpsys", "window"',
+          "-timeout-dumpsys-window.txt")))
+_ens = FB[FB.index("public static void ensureVisible"):]
+_ens = _ens[:_ens.index("public static String state()")]
+check("ensureVisible probe bubble cả nhánh giữ root",
+      _ens.count("probeBubbleWindow()") >= 3)
 check("không icon phụ/chữ cái agent/ghim cũ",
       "phoneOpView" not in FB and "bubblePinned()" not in FB
       and '"Aa"' not in FB and "substring(0, 1)" not in FB

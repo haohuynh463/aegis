@@ -110,8 +110,8 @@ public final class AgentRegistryTest {
         check("done: đã xong/100%/giây đóng băng",
                 !lead.active && "Đã xong".equals(lead.stateVi)
                 && lead.percent == 100 && lead.activeSeconds == 60);
-        // Mất heartbeat >45s: tắt mất tín hiệu, giây đóng băng
-        AgentRegistry.Row ch = reg.rowFor("Code-Sup", t0 + 200000);
+        // Mất heartbeat >360s: tắt mất tín hiệu, giây đóng băng
+        AgentRegistry.Row ch = reg.rowFor("Code-Sup", t0 + 500000);
         check("mất tín hiệu: tắt, giây theo lastSeen thật",
                 !ch.active
                 && "Tắt (mất tín hiệu)".equals(ch.stateVi)
@@ -267,17 +267,17 @@ public final class AgentRegistryTest {
                 && row(sr, "Code-Sup").metaLine().equals(
                         "Chưa có dữ kiện progress"));
 
-        // Realtime active/off: biên 45s, heartbeat làm tươi lại,
+        // Realtime active/off: biên 360s, heartbeat làm tươi lại,
         // replay cũ không kéo lastSeen lùi (mất tín hiệu oan),
         // cùng mili-giây vẫn nhận, clock lệch không tuổi âm.
         AgentRegistry rt = new AgentRegistry();
         rt.update("UI-Emulator", "processing", "Panel", "Đang sửa",
                 "", "Tiếp", 1, 2, 0, 0, 0, "", t0);
-        check("active tới đúng biên 45s, quá biên mới tắt",
-                rt.rowFor("UI-Emulator", t0 + 45000).active
-                && !rt.rowFor("UI-Emulator", t0 + 45001).active
+        check("active tới đúng biên 360s, quá biên mới tắt",
+                rt.rowFor("UI-Emulator", t0 + 360000).active
+                && !rt.rowFor("UI-Emulator", t0 + 360001).active
                 && "Tắt (mất tín hiệu)".equals(
-                        rt.rowFor("UI-Emulator", t0 + 45001).stateVi));
+                        rt.rowFor("UI-Emulator", t0 + 360001).stateVi));
         rt.update("UI-Emulator", "processing", "Panel", "Đang sửa",
                 "", "Tiếp", 1, 2, 0, 0, 0, "", t0 + 60000);
         check("heartbeat sau khoảng lặng: active lại ngay",

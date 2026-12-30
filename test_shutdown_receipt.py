@@ -970,7 +970,7 @@ def main():
     # phoneOp chỉ token nội bộ + glyph vector tâm icon chính.
     for needle in ("mainIconVisualBounds", "secondaryIconRemoved",
                    "phoneOpInterleaved", "drawPhoneOpGlyph",
-                   "Danh sách AI"):
+                   '.put("panelTabs", new org.json.JSONArray().put("Nhật ký").put("Helper"))'):
         assert needle in fb, needle
     for gone in ("phoneOpView", "phoneOpBounds", "phoneOpClusterGapPx",
                  "bubblePinned()", '"Aa"'):

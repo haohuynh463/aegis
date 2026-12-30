@@ -46,15 +46,18 @@ check("file:khong-cat-cut",
 ub = segment(FB, "private static void updateDetailBubble()",
              "private static int screenWidth")
 check("bubble:khoi-dang-mau-pha",
-      '"Đang làm: " + bubbleDetail' in ub and "nowBg" in ub
+      '"Đang làm: " + doing' in ub and "nowBg" in ub
       and "Color.argb(46, Color.red(color)" in ub)
 check("bubble:khoi-sap-mo-rieng",
-      '"Sắp làm: " + systemPhaseNextDetail' in ub and "detailNext" in ub
+      '"Sắp làm: " + AegisLogic.friendlyErrorVi(' in ub
+      and "systemPhaseNextDetail" in ub and "detailNext" in ub
       and "Color.argb(22, 148, 163, 184)" in ub
       and "Color.rgb(148,163,184)" in FB)
 check("bubble:bo-da-xong", "Đã xong:" not in ub and "doneDetail" not in ub)
 check("bubble:tieu-de-ai-lam-nhiem-vu",
-      "taskAgent + \" · \" + taskLabel" in ub
+      '"AI đang làm: "' in ub
+      and '"Đang làm: " + doing' in ub
+      and '"Sắp làm: "' in ub
       and "agentVi(state)" in ub and "smallOpAgent" in ub)
 check("bubble:meta-ai-thao-tac-may-buoc-phantram-giay",
       '"Thao tác máy: " + smallOpAgent' in ub
