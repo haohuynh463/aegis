@@ -12,9 +12,15 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.security.MessageDigest;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -37,6 +43,33 @@ public final class LocalAgent {
     private static final String PREFS = "phone_control";
     private static final String KEY_ENABLED = "local_ai_enabled";
     private static final String KEY_IDLE_AUTO_WAIT = "idle_auto_wait_ms";
+    private static final String KEY_PENDING_JUNK = "pending_junk_list_json";
+    /** Helper đã bỏ: không bao giờ mở/chạm trong các package này. */
+    static final String PKG_SHIZUKU = "moe.shizuku.privileged.api";
+    static final String PKG_HAIL = "com.aistra.hail";
+    static boolean isBlockedHelperPackage(String pkg) {
+        return PKG_SHIZUKU.equals(pkg) || PKG_HAIL.equals(pkg);
+    }
+    static boolean isSettingsPackage(String pkg) {
+        return pkg != null && (pkg.equals("com.android.settings")
+                || pkg.endsWith(".settings") || pkg.contains("settings"));
+    }
+    static boolean isWifiText(String text) {
+        if (text == null) return false;
+        String f = LocalModel.fold(text);
+        return f.equals("wi fi") || f.equals("wifi") || f.startsWith("wi fi ")
+                || f.startsWith("wifi ");
+    }
+    /** Guard chạm máy dùng chung: chặn Shizuku/Hail mọi lúc, chặn chạm
+     *  Wi-Fi khi đang ở Cài đặt (hàng/công tắc Wi-Fi từng tự tắt Wi-Fi).
+     *  Trả mã lỗi hoặc null nếu được chạm. */
+    static String tapBlockReason(String foregroundPkg, String text) {
+        if (isBlockedHelperPackage(foregroundPkg))
+            return "blocked_helper_package:" + foregroundPkg;
+        if (isSettingsPackage(foregroundPkg) && isWifiText(text))
+            return "blocked_wifi_tap_in_settings";
+        return null;
+    }
     /** Idle tự động: mặc định 3 phút Hào không chạm màn hình. */
     public static final long IDLE_AUTO_DEFAULT_MS = 180000L;
     public static volatile long idleAutoWaitMs = IDLE_AUTO_DEFAULT_MS;
@@ -98,10 +131,10 @@ public final class LocalAgent {
             ShutdownReceipt.onEnabledProcessStart(ctx);
             BootstrapManager.reconcileOnProcessStart(ctx);
             enabledAt = SystemClock.uptimeMillis();
-            startIdleChecker(ctx);
-            if (!BankMode.isActive(ctx)) FloatingButton.start(ctx);
-            ScreenWake.acquire(ctx);
-            LocalModel.warmupAsync(ctx);
+            try { startIdleChecker(ctx); } catch (Throwable e4) { AppState.audit(ctx,"START_STEP_FAIL","0:"+e4.getClass().getSimpleName()); }
+            try { if (!BankMode.isActive(ctx)) FloatingButton.start(ctx); } catch (Throwable e8) { AppState.audit(ctx,"START_STEP_FAIL","4:"+e8.getClass().getSimpleName()); }
+            try { ScreenWake.acquire(ctx); } catch (Throwable e5) { AppState.audit(ctx,"START_STEP_FAIL","1:"+e5.getClass().getSimpleName()); }
+            try { LocalModel.warmupAsync(ctx); } catch (Throwable e6) { AppState.audit(ctx,"START_STEP_FAIL","2:"+e6.getClass().getSimpleName()); }
         } else if (CleanOffState.isDirty(ctx)) {
             // Đối soát tắt=sạch: mở app/boot/cài đè mà AI đang tắt nhưng
             // còn dev/ADB/Trợ năng/helper bẩn thì tự dọn, không chờ bật/tắt.
@@ -153,7 +186,7 @@ public final class LocalAgent {
         // Enforce NGOÀI khóa LocalAgent: enforce mark Bootstrap,
         // Bootstrap.start giữ Bootstrap -> setEnabled; giữ
         // LocalAgent trong lúc mark là đảo khóa deadlock.
-        if (enforceAfter) CleanOffState.enforce(ctx, "local_ai_off");
+        if (enforceAfter) { try { CleanOffState.enforce(ctx, "local_ai_off"); } catch (Throwable e) { AppState.audit(ctx,"STOP_STEP_FAIL","cleanOff:"+e.getClass().getSimpleName()); } }
     }
     private static synchronized boolean setEnabledLocked(Context ctx, boolean on) {
         boolean wasEnabled = enabled;
@@ -176,20 +209,20 @@ public final class LocalAgent {
             startIdleChecker(ctx);
             ScreenWake.acquire(ctx);
             LocalModel.warmupAsync(ctx);
-            VoiceEngine.start(ctx);
+            try { VoiceEngine.start(ctx); } catch (Throwable e7) { AppState.audit(ctx,"START_STEP_FAIL","3:"+e7.getClass().getSimpleName()); }
             if (!BankMode.isActive(ctx)) FloatingButton.start(ctx);
-            ShutdownReceipt.startHeartbeat(ctx);
+            try { ShutdownReceipt.startHeartbeat(ctx); } catch (Throwable e9) { AppState.audit(ctx,"START_STEP_FAIL","5:"+e9.getClass().getSimpleName()); }
         } else {
             // Ngủ hẳn: bỏ mọi watcher/phản xạ đang chờ, tắt idle tự động.
             watches.clear();
             dismissTexts = new ArrayList<>();
             dismissUntilAt = 0L;
             stopIdleChecker();
-            VoiceEngine.stop(ctx);
-            FloatingButton.stop(ctx);
-            LocalModel.stopServer(ctx);
-            ScreenWake.release();
-            if (AppState.idleActive) IdleOverlay.hideCompletely(ctx);
+            try { VoiceEngine.stop(ctx); } catch (Throwable e1) { AppState.audit(ctx,"STOP_STEP_FAIL","voice:"+e1.getClass().getSimpleName()); }
+            try { FloatingButton.stop(ctx); } catch (Throwable e2) { AppState.audit(ctx,"STOP_STEP_FAIL","floating:"+e2.getClass().getSimpleName()); }
+            try { LocalModel.stopServer(ctx); } catch (Throwable e3) { AppState.audit(ctx,"STOP_STEP_FAIL","llm:"+e3.getClass().getSimpleName()); }
+            try { ScreenWake.release(); } catch (Throwable ignored) {}
+            try { if (AppState.idleActive) IdleOverlay.hideCompletely(ctx); } catch (Throwable ignored) {}
             // Tắt = máy sạch như chưa bật: dev/ADB/ADB Wi-Fi=0, gỡ Trợ năng
             // của mình, kết thúc helper, đóng băng helper, VPN Aegis bật
             // thì ngắt, khôi phục khóa xoay. Mọi đường tắt đều qua đây.
@@ -311,7 +344,18 @@ public final class LocalAgent {
                 continue;
             }
             if (a11y.findNodeByText(root, w.text.toLowerCase()) != null) {
-                // Chữ vừa xuất hiện: chạm ngay tại máy, đo phản ứng từ sự kiện.
+                String block = tapBlockReason(
+                        String.valueOf(root.getPackageName()), w.text);
+                if (block != null) {
+                    w.fired = false; w.detail = block;
+                    FloatingButton.event(ctx, "stuck", "Đã chặn chạm không an toàn",
+                            w.text, "Aegis", 0, 0, 0, block, 0);
+                    watches.remove(w); finishedWatches.add(w);
+                    AppState.audit(ctx, "LOCAL_TAP_BLOCKED", block + ":" + w.text);
+                    continue;
+                }
+                FloatingButton.event(ctx, "executing", "Đang chạm chữ vừa xuất hiện",
+                        w.text, "Aegis", 0, 0, 0, "", 0);
                 try {
                     JSONObject r = a11y.tapText(w.text);
                     w.fired = r.optBoolean("ok");
@@ -349,11 +393,14 @@ public final class LocalAgent {
             return;
         }
         for (String text : dismissTexts) {
+            if (tapBlockReason(String.valueOf(root.getPackageName()), text) != null)
+                continue;
             if (a11y.findNodeByText(root, text.toLowerCase()) != null) {
+                FloatingButton.event(ctx, "executing", "Đang đóng hộp thoại quen",
+                        text, "Aegis", 0, 0, 0, "", 0);
                 try {
                     JSONObject r = a11y.tapText(text);
                     if (r.optBoolean("ok")) {
-                        FloatingButton.eventIfIdle(ctx, "executing", "Đang đóng hộp thoại quen", text, "");
                         dismissCount++;
                         lastDismiss = text;
                         AppState.audit(ctx, "LOCAL_DISMISS_DIALOG", text);
@@ -372,6 +419,9 @@ public final class LocalAgent {
      *  {action:"tap_text", text, timeoutMs?, verifyText?, verifyGone?}
      *  {action:"wait_text", text, timeoutMs?}
      *  {action:"assert_text", text} / {action:"assert_absent", text}
+     *  {action:"list_junk", scope?} — chỉ liệt kê, không xóa.
+     *  {action:"delete_confirmed_junk", listId, confirmed:true} — chỉ xóa
+     *  đúng danh sách list_junk đã xác nhận, fail-closed khi thiếu/sai/hết hạn.
      * Chờ bằng sự kiện Trợ năng (kiểm tra lại mỗi khi cấu trúc đổi),
      * dự phòng quét 200ms. Thất bại -> báo rõ + mẫu chữ đang thấy, không chạm mù.
      */
@@ -381,9 +431,13 @@ public final class LocalAgent {
             return out.put("ok", false).put("error", "local_ai_off")
                     .put("hint", "Bật công tắc AI trên máy trước (POST /local/enable {on:true})");
         }
+        String action = req.optString("action", "");
+        // Dọn rác không cần Trợ năng; vẫn bắt buộc AI bật + emit trước thao tác.
+        if ("list_junk".equals(action)) return listJunk(ctx, req);
+        if ("delete_confirmed_junk".equals(action))
+            return deleteConfirmedJunk(ctx, req);
         ControlAccessibilityService a11y = AppState.accessibility;
         if (a11y == null) return out.put("ok", false).put("error", "accessibility_not_connected");
-        String action = req.optString("action", "");
         long timeoutMs = Math.max(0, Math.min(req.optLong("timeoutMs", 8000), 60000));
         long start = SystemClock.uptimeMillis();
         AppState.audit(ctx, "LOCAL_DO", action);
@@ -392,6 +446,14 @@ public final class LocalAgent {
         switch (action) {
             case "open_app": {
                 String pkg = req.getString("package");
+                if (isBlockedHelperPackage(pkg)) {
+                    FloatingButton.event(ctx, "stuck", "Đã chặn mở helper đã bỏ",
+                            pkg, "Aegis", 0, 0, 0,
+                            "helper_removed_no_shizuku_hail", 0);
+                    return out.put("ok", false)
+                            .put("error", "helper_removed_no_shizuku_hail")
+                            .put("package", pkg);
+                }
                 FloatingButton.eventPreserveStep(ctx, "waiting_app", "Đang mở app", pkg,
                         "Chờ app/màn hình đổi", "", timeoutMs + 15000);
                 Intent intent = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
@@ -447,6 +509,18 @@ public final class LocalAgent {
             }
             case "tap_text": {
                 String text = req.getString("text");
+                AccessibilityNodeInfo fgRoot = a11y.getRootInActiveWindow();
+                String fgPkg = fgRoot == null ? lastPackage
+                        : String.valueOf(fgRoot.getPackageName());
+                String block = tapBlockReason(fgPkg, text);
+                if (block != null) {
+                    FloatingButton.eventPreserveStep(ctx, "stuck",
+                            "Đã chặn chạm không an toàn", text, "Aegis", block, 0);
+                    AppState.audit(ctx, "LOCAL_TAP_BLOCKED", block + ":" + text);
+                    return out.put("ok", false).put("error", block)
+                            .put("text", text).put("foregroundPackage", fgPkg);
+                }
+                long sigBefore = fgRoot == null ? 0 : signature(fgRoot);
                 FloatingButton.eventPreserveStep(ctx, "waiting_app", "Chờ nút/chữ để chạm",
                         text, "Chờ app/màn hình đổi", "", timeoutMs + 15000);
                 long appeared = waitForText(a11y, text, timeoutMs);
@@ -462,6 +536,26 @@ public final class LocalAgent {
                         .put("waitedMs", appeared - start)
                         .put("tapMs", SystemClock.uptimeMillis() - tapStart);
                 if (!r.optBoolean("ok")) out.put("error", r.optString("error", "tap_failed"));
+                if (r.optBoolean("ok")) {
+                    // Kiểm chứng sau chạm: cấu trúc màn hình phải đổi hoặc
+                    // chữ đích biến mất; chạm công tắc không đổi chữ vẫn
+                    // đổi cấu trúc. Không đổi gì = ghi rõ chưa kiểm chứng
+                    // được thay đổi, không tự kết luận đã có tác dụng.
+                    boolean changed = false;
+                    long vDeadline = SystemClock.uptimeMillis() + 1500;
+                    while (SystemClock.uptimeMillis() < vDeadline) {
+                        AccessibilityNodeInfo after = a11y.getRootInActiveWindow();
+                        if (after != null && (signature(after) != sigBefore
+                                || a11y.findNodeByText(after,
+                                        text.toLowerCase()) == null)) {
+                            changed = true; break;
+                        }
+                        try { Thread.sleep(100); } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt(); break;
+                        }
+                    }
+                    out.put("screenChangedAfterTap", changed);
+                }
                 // Kiểm chứng sau thao tác nếu Lead yêu cầu.
                 String verifyText = req.optString("verifyText", "");
                 String verifyGone = req.optString("verifyGone", "");
@@ -581,12 +675,340 @@ public final class LocalAgent {
         return arr;
     }
 
+
+    // ---------- Dọn tập tin rác: liệt kê trước, xác nhận rồi mới xóa ----------
+    // Phạm vi an toàn mặc định: cache riêng của Aegis + thư mục Download
+    // nếu hệ thống cho đọc. Không xin quyền lưu trữ rộng, không đụng
+    // ảnh/video/âm thanh/tài liệu/archive cá nhân. Xóa chỉ đúng danh
+    // sách đã liệt kê + xác nhận (listId, còn hạn, file không đổi
+    // size/mtime từ lúc liệt kê), một lần dùng rồi bỏ danh sách.
+
+    private static final long JUNK_LIST_TTL_MS = 600000L;
+    private static final long LARGE_DOWNLOAD_BYTES = 50L * 1024 * 1024;
+    private static final int JUNK_MAX_ITEMS = 200;
+    private static final int JUNK_MAX_SCANNED = 5000;
+
+    private static String junkExt(String name) {
+        int i = name == null ? -1 : name.lastIndexOf('.');
+        return i < 0 ? "" : name.substring(i + 1).toLowerCase(java.util.Locale.ROOT);
+    }
+    private static boolean isPersonalExt(String ext) {
+        switch (ext) {
+            case "jpg": case "jpeg": case "png": case "gif": case "webp":
+            case "heic": case "heif": case "bmp": case "mp4": case "mov":
+            case "mkv": case "avi": case "mp3": case "wav": case "m4a":
+            case "flac": case "pdf": case "doc": case "docx": case "xls":
+            case "xlsx": case "ppt": case "pptx": case "odt": case "txt":
+            case "md": case "csv": case "zip": case "rar": case "7z":
+                return true;
+            default: return false;
+        }
+    }
+    /** Phân loại rác; null = không phải rác được phép đụng. */
+    static String junkCategory(File f, boolean inCache, boolean inDownloads,
+                               String scope, long now) {
+        String ext = junkExt(f.getName());
+        if (isPersonalExt(ext)) return null;
+        long age = now - f.lastModified();
+        boolean log = ext.equals("log");
+        boolean temp = ext.equals("tmp") || ext.equals("temp")
+                || ext.equals("part") || ext.equals("crdownload")
+                || ext.equals("download") || f.getName().endsWith("~");
+        boolean apk = ext.equals("apk");
+        if ("log_temp".equals(scope))
+            return (log || temp) && age > 600000 ? (log ? "log" : "temp") : null;
+        if ("apk".equals(scope))
+            return apk && age > 86400000 ? "apk_old" : null;
+        if (apk) return age > 7L * 86400000 ? "apk_old" : null;
+        if (log) return age > 600000 ? "log" : null;
+        if (temp) return age > 600000 ? "temp" : null;
+        if (inCache) return age > 3600000 && f.length() > 0 ? "cache" : null;
+        if (inDownloads && f.length() >= LARGE_DOWNLOAD_BYTES)
+            return "large_download";
+        return null;
+    }
+    private static List<File> junkRoots(Context ctx, String scope,
+                                        List<Boolean> cacheFlags) {
+        List<File> roots = new ArrayList<>();
+        boolean wantCache = !"downloads".equals(scope) && !"apk".equals(scope);
+        boolean wantDownloads = !"cache".equals(scope);
+        if (wantCache) {
+            File[] cs = {ctx.getCacheDir(), ctx.getExternalCacheDir(),
+                    ctx.getCodeCacheDir()};
+            for (File c : cs) if (c != null) { roots.add(c); cacheFlags.add(true); }
+        }
+        if (wantDownloads) {
+            File dl = android.os.Environment.getExternalStoragePublicDirectory(
+                    android.os.Environment.DIRECTORY_DOWNLOADS);
+            if (dl != null) { roots.add(dl); cacheFlags.add(false); }
+        }
+        return roots;
+    }
+    private static void scanJunk(File dir, int depth, boolean inCache,
+            String scope, long now, List<JSONObject> items,
+            List<File> scanned, int[] scannedCount) throws Exception {
+        if (depth > 6 || scannedCount[0] >= JUNK_MAX_SCANNED) return;
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        for (File f : kids) {
+            if (scannedCount[0] >= JUNK_MAX_SCANNED) return;
+            if (f.isDirectory()) {
+                scanJunk(f, depth + 1, inCache, scope, now, items, scanned,
+                        scannedCount);
+            } else if (f.isFile()) {
+                scannedCount[0]++;
+                scanned.add(f);
+                String cat = junkCategory(f, inCache, !inCache, scope, now);
+                if (cat != null) items.add(new JSONObject()
+                        .put("path", f.getAbsolutePath())
+                        .put("name", f.getName())
+                        .put("category", cat)
+                        .put("sizeBytes", f.length())
+                        .put("mtime", f.lastModified()));
+            }
+        }
+    }
+    private static String sha256File(File f) {
+        try (FileInputStream in = new FileInputStream(f)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[65536]; int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) { return null; }
+    }
+    /** Trùng nội dung thật (cùng size + SHA-256): giữ bản mới nhất,
+     *  liệt kê bản cũ hơn. Chỉ xét file không cá nhân, có trần dung lượng. */
+    private static void addDuplicates(List<File> scanned, List<JSONObject> items,
+                                      String scope) throws Exception {
+        if ("apk".equals(scope) || "log_temp".equals(scope)
+                || "cache".equals(scope)) return;
+        Map<Long, List<File>> bySize = new HashMap<>();
+        for (File f : scanned) {
+            long len = f.length();
+            if (len <= 0 || len > 200L * 1024 * 1024
+                    || isPersonalExt(junkExt(f.getName()))) continue;
+            bySize.computeIfAbsent(len, k -> new ArrayList<>()).add(f);
+        }
+        java.util.Set<String> listed = new java.util.HashSet<>();
+        for (JSONObject it : items) listed.add(it.optString("path"));
+        long hashedBytes = 0;
+        for (List<File> group : bySize.values()) {
+            if (group.size() < 2 || hashedBytes > 500L * 1024 * 1024) continue;
+            Map<String, List<File>> byHash = new HashMap<>();
+            for (File f : group) {
+                hashedBytes += f.length();
+                String h = sha256File(f);
+                if (h != null) byHash.computeIfAbsent(h,
+                        k -> new ArrayList<>()).add(f);
+            }
+            for (List<File> dup : byHash.values()) {
+                if (dup.size() < 2) continue;
+                dup.sort((a, b) -> Long.compare(b.lastModified(),
+                        a.lastModified()));
+                for (int i = 1; i < dup.size(); i++) {
+                    File f = dup.get(i);
+                    if (listed.contains(f.getAbsolutePath())) continue;
+                    items.add(new JSONObject()
+                            .put("path", f.getAbsolutePath())
+                            .put("name", f.getName())
+                            .put("category", "duplicate")
+                            .put("sizeBytes", f.length())
+                            .put("mtime", f.lastModified())
+                            .put("keptPath", dup.get(0).getAbsolutePath()));
+                }
+            }
+        }
+    }
+    public static JSONObject listJunk(Context ctx, JSONObject req)
+            throws Exception {
+        String scope = req.optString("scope", "all");
+        if (!scope.matches("all|cache|downloads|apk|log_temp"))
+            return new JSONObject().put("ok", false)
+                    .put("error", "bad_junk_scope:" + scope);
+        FloatingButton.eventPreserveStep(ctx, "verifying",
+                "Đang liệt kê tập tin rác (chưa xóa gì)",
+                "Phạm vi: " + scope, "Chờ liệt kê xong", "", 0);
+        AppState.audit(ctx, "JUNK_LIST", scope);
+        long now = System.currentTimeMillis();
+        List<Boolean> cacheFlags = new ArrayList<>();
+        List<File> roots = junkRoots(ctx, scope, cacheFlags);
+        List<JSONObject> items = new ArrayList<>();
+        List<File> scanned = new ArrayList<>();
+        JSONArray inaccessible = new JSONArray();
+        int[] scannedCount = {0};
+        boolean anyAccessible = false;
+        for (int i = 0; i < roots.size(); i++) {
+            File root = roots.get(i);
+            if (!root.isDirectory() || root.list() == null) {
+                inaccessible.put(root.getAbsolutePath());
+                continue;
+            }
+            anyAccessible = true;
+            scanJunk(root, 0, cacheFlags.get(i), scope, now, items, scanned,
+                    scannedCount);
+        }
+        boolean downloadsWanted = !"cache".equals(scope);
+        boolean downloadsInaccessible = downloadsWanted
+                && inaccessible.length() > 0
+                && ("downloads".equals(scope) || "apk".equals(scope));
+        if (!anyAccessible || downloadsInaccessible) {
+            // Fail-closed: không đọc được phạm vi đã yêu cầu thì không
+            // kết luận "không có rác" và không cho xóa gì.
+            FloatingButton.eventPreserveStep(ctx, "stuck",
+                    "Không đọc được phạm vi dọn rác", scope, "Aegis",
+                    "junk_scope_inaccessible", 0);
+            return new JSONObject().put("ok", false)
+                    .put("error", "junk_scope_inaccessible")
+                    .put("scope", scope)
+                    .put("inaccessibleRoots", inaccessible)
+                    .put("hintVi", "Aegis chưa có quyền đọc thư mục này; "
+                            + "chưa liệt kê/xóa gì.");
+        }
+        addDuplicates(scanned, items, scope);
+        items.sort((a, b) -> Long.compare(b.optLong("sizeBytes"),
+                a.optLong("sizeBytes")));
+        boolean truncated = items.size() > JUNK_MAX_ITEMS;
+        if (truncated) items = new ArrayList<>(items.subList(0, JUNK_MAX_ITEMS));
+        JSONArray arr = new JSONArray();
+        long total = 0;
+        StringBuilder idSeed = new StringBuilder(scope);
+        for (JSONObject it : items) {
+            arr.put(it); total += it.optLong("sizeBytes");
+            idSeed.append('|').append(it.optString("path")).append(':')
+                    .append(it.optLong("sizeBytes")).append(':')
+                    .append(it.optLong("mtime"));
+        }
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        StringBuilder hex = new StringBuilder();
+        for (byte b : md.digest(idSeed.toString()
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+            hex.append(String.format("%02x", b));
+        String listId = "junk-" + hex.substring(0, 16);
+        JSONObject pending = new JSONObject().put("listId", listId)
+                .put("scope", scope).put("at", now)
+                .put("expiresAt", now + JUNK_LIST_TTL_MS)
+                .put("items", arr).put("totalBytes", total);
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_PENDING_JUNK, pending.toString()).apply();
+        FloatingButton.eventPreserveStep(ctx, "verifying",
+                "Đã liệt kê rác, chờ xác nhận mới xóa",
+                items.size() + " file · " + total + " byte",
+                "Chờ bạn xác nhận danh sách", "", 0);
+        return new JSONObject().put("ok", true).put("action", "list_junk")
+                .put("scope", scope).put("listId", listId)
+                .put("count", items.size()).put("totalBytes", total)
+                .put("items", arr).put("truncated", truncated)
+                .put("scannedFiles", scannedCount[0])
+                .put("inaccessibleRoots", inaccessible)
+                .put("expiresAt", now + JUNK_LIST_TTL_MS)
+                .put("deleted", false);
+    }
+    public static JSONObject deleteConfirmedJunk(Context ctx, JSONObject req)
+            throws Exception {
+        String listId = req.optString("listId", "");
+        if (!req.optBoolean("confirmed", false) || listId.isEmpty())
+            return new JSONObject().put("ok", false)
+                    .put("error", "junk_delete_not_confirmed");
+        String raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_PENDING_JUNK, "");
+        if (raw == null || raw.isEmpty())
+            return new JSONObject().put("ok", false)
+                    .put("error", "no_confirmed_junk_list");
+        JSONObject pending = new JSONObject(raw);
+        if (!listId.equals(pending.optString("listId")))
+            return new JSONObject().put("ok", false)
+                    .put("error", "junk_list_id_mismatch");
+        if (System.currentTimeMillis() > pending.optLong("expiresAt", 0)) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .remove(KEY_PENDING_JUNK).apply();
+            return new JSONObject().put("ok", false)
+                    .put("error", "junk_list_expired");
+        }
+        JSONArray items = pending.optJSONArray("items");
+        if (items == null) items = new JSONArray();
+        // Nếu caller gửi paths, phải khớp đúng toàn bộ danh sách đã xác
+        // nhận; thiếu/thừa một file là dừng, không xóa một phần mù.
+        JSONArray wantPaths = req.optJSONArray("paths");
+        if (wantPaths != null) {
+            java.util.Set<String> want = new java.util.HashSet<>();
+            for (int i = 0; i < wantPaths.length(); i++)
+                want.add(wantPaths.optString(i));
+            java.util.Set<String> have = new java.util.HashSet<>();
+            for (int i = 0; i < items.length(); i++)
+                have.add(items.getJSONObject(i).optString("path"));
+            if (!want.equals(have))
+                return new JSONObject().put("ok", false)
+                        .put("error", "junk_paths_mismatch_confirmed_list");
+        }
+        // Một lần dùng: bỏ danh sách trước khi xóa, lỗi giữa chừng cũng
+        // không chạy lại mù; muốn xóa tiếp phải liệt kê + xác nhận lại.
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .remove(KEY_PENDING_JUNK).apply();
+        FloatingButton.eventPreserveStep(ctx, "executing",
+                "Đang xóa đúng danh sách rác đã xác nhận",
+                items.length() + " file", "", "", 0);
+        AppState.audit(ctx, "JUNK_DELETE_CONFIRMED",
+                listId + " count=" + items.length());
+        List<Boolean> flags = new ArrayList<>();
+        List<String> allowedRoots = new ArrayList<>();
+        for (File r : junkRoots(ctx, pending.optString("scope", "all"), flags))
+            allowedRoots.add(r.getCanonicalPath());
+        JSONArray deleted = new JSONArray(), skipped = new JSONArray();
+        long freed = 0;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.getJSONObject(i);
+            String path = it.optString("path");
+            File f = new File(path);
+            String reason = null;
+            String canon = f.getCanonicalPath();
+            boolean underRoot = false;
+            for (String root : allowedRoots)
+                if (canon.startsWith(root + File.separator)) underRoot = true;
+            if (!underRoot) reason = "outside_allowed_roots";
+            else if (isPersonalExt(junkExt(f.getName())))
+                reason = "personal_file_excluded";
+            else if (!f.isFile()) reason = "not_a_file_or_gone";
+            else if (f.length() != it.optLong("sizeBytes")
+                    || f.lastModified() != it.optLong("mtime"))
+                reason = "changed_since_listing";
+            if (reason == null && !(f.delete() && !f.exists()))
+                reason = "delete_failed";
+            if (reason == null) {
+                deleted.put(path); freed += it.optLong("sizeBytes");
+            } else {
+                skipped.put(new JSONObject().put("path", path)
+                        .put("reason", reason));
+            }
+        }
+        boolean ok = skipped.length() == 0;
+        FloatingButton.eventPreserveStep(ctx, ok ? "verifying" : "stuck",
+                ok ? "Đã xóa rác đã xác nhận, kiểm chứng xong"
+                        : "Xóa rác còn file bị bỏ qua an toàn",
+                deleted.length() + "/" + items.length() + " file · "
+                        + freed + " byte", "", ok ? "" : "junk_delete_partial", 0);
+        return new JSONObject().put("ok", ok)
+                .put("action", "delete_confirmed_junk")
+                .put("listId", listId)
+                .put("deletedCount", deleted.length())
+                .put("deleted", deleted).put("skipped", skipped)
+                .put("freedBytes", freed)
+                .put("error", ok ? "" : "junk_delete_partial");
+    }
+
     // ---------- Trạng thái + pin/nhiệt độ thật ----------
 
     public static JSONObject status(Context ctx) throws Exception {
         JSONObject o = new JSONObject();
         o.put("ok", true);
         o.put("localAiEnabled", enabled);
+        o.put("powerButtonLabel", MainActivity.powerButtonLabel);
+        o.put("powerButtonBounds", new JSONArray()
+                .put(MainActivity.powerButtonBounds[0])
+                .put(MainActivity.powerButtonBounds[1])
+                .put(MainActivity.powerButtonBounds[2])
+                .put(MainActivity.powerButtonBounds[3]));
         o.put("enabledForMs", enabled ? SystemClock.uptimeMillis() - enabledAt : 0);
         o.put("eventsSeen", eventsSeen);
         o.put("eventsProcessed", eventsProcessed);

@@ -44,6 +44,10 @@ public class MainActivity extends Activity {
     private TextView heroState;
     private TextView heroSub;
     private Button powerButton;
+    // Bounds/nhãn nút nguồn cho status JSON: emulator tap thật theo
+    // bounds khi uiautomator dump lỗi idle state do Trợ năng đang bật.
+    static volatile int[] powerButtonBounds = new int[]{-1,-1,-1,-1};
+    static volatile String powerButtonLabel = "";
     private TextView statusCard;
     private TextView logCard;
     private LinearLayout securityCard;
@@ -267,7 +271,7 @@ public class MainActivity extends Activity {
         try {
             if (on) BootstrapManager.start(this, "power_button");
             else BootstrapManager.stop(this, "power_button");
-        } catch (Exception e) { toast("Lỗi khởi động: " + e.getClass().getSimpleName()); }
+        } catch (Throwable e) { toast("Lỗi bật/tắt: " + e.getClass().getSimpleName()); }
         showPowerProgress(on);
         refreshDelayed(); startPolling();
     }
@@ -285,7 +289,11 @@ public class MainActivity extends Activity {
         bg.setStroke(Math.max(1, dp(1)), Color.argb(110, 56, 189, 248));
         powerPanel.setBackground(bg);
         powerPanel.setPadding(dp(16), dp(12), dp(16), dp(8));
-        powerPanel.setVisibility(View.GONE);
+        // Checklist 14 dòng là một phần menu chính: LUÔN hiện trạng
+        // thái thật (không chỉ khi bật/tắt), mặc định mở gọn; Hào
+        // thu tay bằng tiêu đề, panel/tóm tắt vẫn ở menu chính.
+        powerPanel.setVisibility(View.VISIBLE);
+        powerExpanded = true;
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -429,6 +437,9 @@ public class MainActivity extends Activity {
     }
 
     private void schedulePowerCompact() {
+        // 0.9.115: checklist luôn hiện ở menu chính, không tự thu
+        // sau khi xong; chỉ Hào thu tay bằng tiêu đề.
+        if (true) return;
         final long generation = ++powerCompactGeneration;
         final boolean forHelper = powerHelperContext;
         final long forHelperStarted = powerHelperStartedAtMs;
@@ -495,7 +506,8 @@ public class MainActivity extends Activity {
      *  terminal sạch mà còn mở thì hẹn gọn lại; terminal có dòng cần
      *  xem giữ mở. Không schedule thu khi chưa terminal. */
     private void resumePowerPanel() {
-        if (powerPanel == null || powerPanel.getVisibility() != View.VISIBLE) return;
+        if (powerPanel == null) return;
+        powerPanel.setVisibility(View.VISIBLE);
         // Refresh tiến trình thật trước khi quyết định poll/thu gọn,
         // không dùng trạng thái cũ từ trước khi rời app.
         boolean terminal = refreshPowerProgress();
@@ -514,6 +526,7 @@ public class MainActivity extends Activity {
 
     private boolean refreshPowerProgress() {
         try {
+            BootstrapManager.reconcileChecklist(this);
             org.json.JSONObject b = BootstrapManager.status(this);
             powerReadErrors = 0;
             String direction = b.optString("transitionDirection", "");
@@ -652,6 +665,9 @@ public class MainActivity extends Activity {
                     : (problem ? (powerTurningOn ? "Bật xong, có dòng cần xem" : "Tắt xong, có dòng cần xem")
                             : (powerTurningOn ? "Đã bật Aegis"
                                     : receiptClean ? "Đã tắt sạch" : "Đã tắt Aegis")));
+            if (!active && !anyInProgress && !powerHelperContext
+                    && started == 0)
+                powerTitle.setText("Helper / tác vụ (14 dòng)");
             powerTitle.setTextColor(!active && problem
                     ? Color.rgb(251, 191, 36) : TEXT);
             boolean stuck = active && started > 0
@@ -810,9 +826,9 @@ public class MainActivity extends Activity {
             case "ready": label = "Đã bật"; color = GREEN; break;
             case "stopping": label = "Đang tắt"; color = ACCENT; break;
             case "off": label = "Đã tắt"; color = MUTED; break;
-            case "not_needed": label = "Chờ nhu cầu · chưa mở"; color = MUTED; break;
+            case "not_needed": label = "Chờ nhu cầu"; color = MUTED; break;
             case "suspended_bank": label = "Đã tắt · ngân hàng"; color = GREEN; break;
-            case "blocked": label = "Kẹt · cần xác nhận"; color = DANGER; break;
+            case "blocked": label = "Kẹt"; color = DANGER; break;
             case "degraded": label = "Chưa kiểm chứng"; color = Color.rgb(251, 191, 36); break;
             case "error": label = "Lỗi"; color = DANGER; break;
             default: label = state; color = MUTED; break;
@@ -828,6 +844,8 @@ public class MainActivity extends Activity {
         boolean problemRow = "blocked".equals(state) || "error".equals(state)
                 || "degraded".equals(state);
         LinearLayout row = new LinearLayout(this);
+        row.setContentDescription("checklist-" + c.optString("id", "")
+                + "-" + state);
         row.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable rowBg = new GradientDrawable();
         rowBg.setColor(CARD);
@@ -835,7 +853,7 @@ public class MainActivity extends Activity {
         rowBg.setStroke(Math.max(1, dp(problemRow ? 2 : 1)),
                 problemRow ? color : Color.argb(70, 148, 197, 255));
         row.setBackground(rowBg);
-        row.setPadding(dp(12), dp(8), dp(12), dp(8));
+        row.setPadding(dp(10), dp(6), dp(10), dp(6));
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -845,9 +863,13 @@ public class MainActivity extends Activity {
         iconLp.rightMargin = dp(8);
         top.addView(icon, iconLp);
         TextView name = text(c.optString("labelVi", c.optString("id", "")), 14, TEXT, true);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        name.setPadding(0, 0, dp(8), 0);
         top.addView(name, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView st = text(label, 13, color, true);
+        st.setSingleLine(true);
         st.setGravity(Gravity.END);
         top.addView(st);
         row.addView(top);
@@ -859,7 +881,7 @@ public class MainActivity extends Activity {
         }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
+        lp.bottomMargin = dp(6);
         row.setLayoutParams(lp);
         return row;
     }
@@ -894,6 +916,14 @@ public class MainActivity extends Activity {
     }
 
     private void refresh() {
+        // Checklist luôn hiện: mỗi refresh menu chính đọc lại 14 dòng
+        // thật; còn dòng đang chạy thì poll 300ms tới terminal.
+        if (powerPanel != null) {
+            powerPanel.setVisibility(View.VISIBLE);
+            try {
+                if (!refreshPowerProgress()) startPowerPolling();
+            } catch (Throwable ignored) {}
+        }
         // Bật/tắt khởi phát từ nơi khác (icon nổi/Lead) mà đang chạy:
         // khung inline tự hiện đúng một lần cho lượt đó, không mở lại
         // sau khi Hào đã thu gọn/tóm tắt của cùng lượt.
@@ -981,6 +1011,14 @@ public class MainActivity extends Activity {
                         + "Việc khó chuyển cho AI trên mây."
                 : "AI ngủ hẳn, không nhìn màn hình, không hao pin.");
         powerButton.setText(on ? "Tắt AI" : "Bật AI");
+        powerButtonLabel = on ? "Tắt AI" : "Bật AI";
+        powerButton.post(() -> {
+            int[] loc = new int[2];
+            powerButton.getLocationOnScreen(loc);
+            powerButtonBounds = new int[]{loc[0], loc[1],
+                    loc[0] + powerButton.getWidth(),
+                    loc[1] + powerButton.getHeight()};
+        });
         powerButton.setBackground(pillBg(on ? Color.rgb(226, 232, 240) : Color.rgb(248, 250, 252)));
 
         String battery = batteryText();
@@ -1032,7 +1070,45 @@ public class MainActivity extends Activity {
                 TextView d=text(c.optString("labelVi","")+": "+c.optString("detailVi",""),14,MUTED,false);
                 d.setPadding(0,dp(8),0,dp(8)); securityCard.addView(d);
                 if("accessibility".equals(id)) securityCard.addView(secondaryButton("Mở cài đặt Trợ năng",v->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))),margins());
-                else if("shizuku".equals(id)) securityCard.addView(secondaryButton("Mở Shizuku để cấp quyền",v->{Intent i=getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api"); if(i!=null)startActivity(i);}),margins());
+                else if("adb_shell".equals(id)||"adb_pair".equals(id)){
+                    // Ghép ADB một lần ngay trong Aegis: mã 6 số
+                    // Hào đọc trong Cài đặt, không lưu/log/relay.
+                    TextView guide=text("Cài đặt > Tùy chọn nhà phát triển > Gỡ lỗi không dây > Ghép nối thiết bị bằng mã ghép nối. Nhập IP:cổng và mã 6 số hiện trên màn hình vào đây (một lần duy nhất, sau đó Aegis tự nối lại).",13,MUTED,false);
+                    guide.setPadding(0,dp(4),0,dp(8)); securityCard.addView(guide);
+                    EditText hostPort=new EditText(this);
+                    hostPort.setHint("IP:cổng (ví dụ 192.168.1.5:37123)");
+                    hostPort.setTextColor(TEXT); hostPort.setHintTextColor(MUTED);
+                    securityCard.addView(hostPort,margins());
+                    EditText code=new EditText(this);
+                    code.setHint("Mã ghép 6 số");
+                    code.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+                    code.setTextColor(TEXT); code.setHintTextColor(MUTED);
+                    securityCard.addView(code,margins());
+                    securityCard.addView(secondaryButton("Ghép ADB một lần",v->{
+                        String hp=hostPort.getText().toString().trim();
+                        String cd=code.getText().toString().trim();
+                        code.setText("");
+                        int colon=hp.lastIndexOf(':');
+                        if(colon<=0){ Toast.makeText(this,"Nhập IP:cổng đúng định dạng",Toast.LENGTH_LONG).show(); return; }
+                        String host=hp.substring(0,colon).trim();
+                        int port;
+                        try{ port=Integer.parseInt(hp.substring(colon+1).trim()); }
+                        catch(Exception e){ Toast.makeText(this,"Cổng không hợp lệ",Toast.LENGTH_LONG).show(); return; }
+                        Toast.makeText(this,"Đang ghép ADB…",Toast.LENGTH_SHORT).show();
+                        new Thread(()->{
+                            String msg;
+                            try{
+                                org.json.JSONObject r=NearRootManager.pair(this,new org.json.JSONObject().put("host",host).put("port",port).put("code",cd));
+                                msg=r.optBoolean("ok",false)?"Đã ghép ADB, shell UID 2000 sẵn sàng":"Ghép chưa đạt: "+r.optString("error","unknown");
+                            }catch(Exception e){ msg="Ghép lỗi: "+e.getClass().getSimpleName(); }
+                            String fmsg=msg; runOnUiThread(()->{ Toast.makeText(this,fmsg,Toast.LENGTH_LONG).show(); refresh(); });
+                        },"adb-pair-ui").start();
+                    }),margins());
+                    securityCard.addView(secondaryButton("Mở cài đặt nhà phát triển",v->{
+                        try{ startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)); }
+                        catch(Exception e){ startActivity(new Intent(Settings.ACTION_SETTINGS)); }
+                    }),margins());
+                }
                 else if("tailscale".equals(id)) securityCard.addView(secondaryButton("Mở Tailscale để xác nhận VPN",v->{Intent i=getPackageManager().getLaunchIntentForPackage("com.tailscale.ipn"); if(i!=null)startActivity(i);}),margins());
                 else securityCard.addView(secondaryButton("Mở cài đặt app",v->startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())))),margins());
             }

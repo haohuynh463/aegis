@@ -344,7 +344,7 @@ def main_inner():
     p_mode = sub.add_parser("mode", help="chế độ normal/performance (cũ, giữ tương thích)")
     p_mode.add_argument("mode", choices=["normal", "performance"])
     p_local = sub.add_parser("local", help="tầng 1 AI trên máy (kiến trúc hai tầng)")
-    p_local.add_argument("action", choices=["on", "off", "status", "do", "watch", "dismiss", "llm", "command", "playbook", "floating", "near-root", "privileges", "bank-mode", "vlm", "idle-auto", "download-models"])
+    p_local.add_argument("action", choices=["on", "off", "status", "do", "watch", "dismiss", "llm", "command", "playbook", "floating", "near-root", "privileges", "bank-mode", "vlm", "idle-auto", "download-models", "confirm-card", "confirm-card/choice"])
     p_local.add_argument("payload", nargs="?", default=None,
                          help="JSON cho do/watch/dismiss, vd '{\"action\":\"tap_text\",\"text\":\"Áp dụng\"}'")
     sub.add_parser("log")

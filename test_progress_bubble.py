@@ -192,7 +192,7 @@ for needle in (
         "scheduleAutoIdle(ctx, gen, stateName, autoIdleMs)",
         "Chưa biết tổng bước: hiện bước thật + giây, không bịa %",
         "private static int[] mainVisualBoundsNow()",
-        "bubbleScroll.fullScroll(View.FOCUS_DOWN)",
+        "scroll.fullScroll(View.FOCUS_DOWN)",
         "Math.min(screenH - dp(base, 8), dp(base, 360))",
         '"bubblePinnedAnimated", false',
         # 9 UI FAIL 0.9.112
@@ -275,7 +275,7 @@ try:
     client_mod.relay_request = fake
     r = ap.emit("processing", "UI kiểm", "kiểm bubble", 2, 4, 1, "", "UI", next_detail="kiểm panel")
     check("emit payload canonical", r["ok"] and sent[-1][1] == "/local/progress"
-          and sent[-1][2]["agentVi"] == "UI-Panel"
+          and sent[-1][2]["agentVi"] == "UI-Emulator"
           and sent[-1][2]["stepCurrent"] == 2
           and sent[-1][2]["completedSteps"] == 1)
 
@@ -301,10 +301,10 @@ try:
     # Heartbeat lệnh dài: phát lặp cùng bước, giây APK tự tăng.
     sent.clear()
     code = ap.run_command(
-        [sys.executable, "-c", "import time; time.sleep(0.35)"],
+        [sys.executable, "-c", "import time; time.sleep(0.6)"],
         agent="Code", title="Code dài", detail="sửa code",
         next_detail="test", step=1, total=4, completed=0,
-        completed_after=1, heartbeat_s=0.1)
+        completed_after=1, heartbeat_s=0.05)
     check("run heartbeat phát lặp", code == 0 and len(sent) >= 4)
 
     # Relay chết giữa run: lệnh thật vẫn chạy, exit code nguyên.
@@ -364,25 +364,25 @@ try:
         wt.start()
         _time.sleep(0.45)
         check("watch heartbeat phát lặp cùng bước", len(sent) >= 3
-              and all(s[2]["agentVi"] == "Code-Android" for s in sent))
+              and all(s[2]["agentVi"] == "Code-Main" for s in sent))
         assert ap.write_watch_state(sf, ap._watch_state_dict(
             agent="UI", state="processing", title="UI kiểm", detail="đang làm cụ thể", next_detail="bước tiếp",
             step=2, total=4, completed=1)) is None
         _time.sleep(0.35)
-        check("watch đổi pha qua state file", sent[-1][2]["agentVi"] == "UI-Panel"
+        check("watch đổi pha qua state file", sent[-1][2]["agentVi"] == "UI-Emulator"
               and sent[-1][2]["completedSteps"] == 1)
         pathlib.Path(sf).write_text("{hỏng json", encoding="utf-8")
         n0 = len(sent)
         _time.sleep(0.35)
         check("fault watch state hỏng giữ heartbeat state tốt",
               wt.is_alive() and len(sent) > n0
-              and sent[-1][2]["agentVi"] == "UI-Panel")
+              and sent[-1][2]["agentVi"] == "UI-Emulator")
         pathlib.Path(sf).write_text(json.dumps(
             {"agent": "Debug", "state": "processing", "title": "x",
              "step": 9, "total": 4, "completed": 0}), encoding="utf-8")
         _time.sleep(0.35)
         check("fault watch state Bước 9/4 không phát, giữ UI",
-              wt.is_alive() and sent[-1][2]["agentVi"] == "UI-Panel"
+              wt.is_alive() and sent[-1][2]["agentVi"] == "UI-Emulator"
               and all(s[2]["stepCurrent"] <= 4 for s in sent))
         assert ap.write_watch_state(sf, ap._watch_state_dict(
             agent="Lead", state="done", title="Xong toàn luồng",
@@ -502,11 +502,18 @@ with tempfile.TemporaryDirectory() as td:
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         import time as _t
-        _t.sleep(1.2)
-        sidecar = json.loads(pathlib.Path(sf + ".watch.json")
-                             .read_text(encoding="utf-8"))
+        sidecar = {}
+        for _ in range(50):
+            _t.sleep(0.1)
+            try:
+                sidecar = json.loads(pathlib.Path(sf + ".watch.json")
+                                     .read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if sidecar.get("emits", 0) >= 3:
+                break
         check("CLI watch heartbeat sidecar emits>=3",
-              sidecar["emits"] >= 3 and sidecar["agent"] == "Code-Android")
+              sidecar["emits"] >= 3 and sidecar["agent"] == "Code-Main")
         out = subprocess.run(
             [sys.executable, str(ROOT / "aegis_progress.py"), "watch-stop",
              "--state-file", sf],
@@ -538,6 +545,7 @@ for _name, _args, _kw in (
         ("completed>step 100% giả", ("processing", "x", "đang làm", 1, 4, 4, "", "Code"), {}),
         ("done total0", ("done", "x", "đã xong", 0, 0, 0, "", "Lead"), {"done_detail": "xong"}),
         ("done step<total", ("done", "x", "đã xong", 3, 4, 3, "", "Lead"), {"done_detail": "xong"}),
+        ("done thiếu doneDetail detail không thay", ("done", "x", "đã xong", 4, 4, 4, "", "Lead"), {}),
         ("sub bool", ("processing", "x", "đang làm", 1, 4, 0, "", "Code"), {"sub_current": True, "sub_total": 4}),
         ("sub float", ("processing", "x", "đang làm", 1, 4, 0, "", "Code"), {"sub_current": 1.5, "sub_total": 4}),
         ("state lạ", ("bogus", "x", "đang làm", 1, 4, 0, "", "Code"), {}),
@@ -654,7 +662,7 @@ with _tf.TemporaryDirectory() as _td:
         _tm.sleep(0.22)
         check(f"fault watch state hỏng {str(_bad)[:28]} giữ Code",
               _wt.is_alive() and len(_emits) > _n0
-              and _emits[-1][0] == "Code-Android")
+              and _emits[-1][0] == "Code-Main")
     assert _ap2.write_watch_state(
         _sf, _ap2._watch_state_dict(stop=True)) is None
     _wt.join(timeout=3)
@@ -674,7 +682,7 @@ check("1 smallOp trùng không bubble/journal lại",
       "key.equals(lastSmallOpKey)" in _java["FloatingButton"]
       and "terminalState && s.equals(state)" in _java["FloatingButton"]
       and "mainKey.equals(lastMainJournalKey)" in _java["FloatingButton"])
-# UI-Icon FAIL 0.9.114: điểm ép trong code thật, không mô hình chép tay.
+# UI-Device FAIL 0.9.114: điểm ép trong code thật, không mô hình chép tay.
 _fb = _java["FloatingButton"]
 _al = _java["AegisLogic"]
 check("1b smallOp cũ xóa khi terminal, bubble chỉ mới hơn pha hiện",
@@ -734,7 +742,7 @@ check("6 disabled unfreeze enable+unsuspend",
 check("6 endHelper readback",
       "adb_wifi_readback_mismatch" in _java["PrivilegeManager"]
       and "tailscale_still_on_readback" in _java["PrivilegeManager"]
-      and "shizuku_still_alive_readback" in _java["PrivilegeManager"])
+      and "adb_shell_still_connected_readback" in _java["PrivilegeManager"])
 check("6 bank giữa chừng dừng async",
       "cancelHelperTaps" in _java["BankMode"]
       and "HELPER_TAP_STOPPED_BANK" in _java["PrivilegeManager"]

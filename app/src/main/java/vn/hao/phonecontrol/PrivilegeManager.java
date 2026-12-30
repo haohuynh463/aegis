@@ -37,15 +37,14 @@ import org.json.JSONObject;
  *     cho nhu cầu này. Profile Owner chỉ quản lý trong profile, không
  *     giúp thao tác máy chính.
  *
- * Phiên app phụ trợ (helper session): cần Tailscale/Gỡ lỗi/Shizuku thì
+ * Phiên app phụ trợ (helper session): cần Tailscale/Gỡ lỗi/ADB shell thì
  * tự bật, xong tự tắt/khôi phục đúng trạng thái trước, có TTL tự khôi
- * phục nếu quên tắt, báo trạng thái cuối. Tailscale/Shizuku không có API
+ * phục nếu quên tắt, báo trạng thái cuối. Tailscale không có API
  * bật/tắt cho app khác: mở app rồi chạm nút bằng Trợ năng; VPN lần đầu
  * Android bắt Hào xác nhận một lần, các lần sau tự động.
  */
 public final class PrivilegeManager {
     public static final String PKG_TAILSCALE = "com.tailscale.ipn";
-    public static final String PKG_SHIZUKU = "moe.shizuku.privileged.api";
 
     private static final String PREFS = "phone_control";
     private static final String K_HELPER_ACTIVE = "helper_active";
@@ -57,7 +56,7 @@ public final class PrivilegeManager {
     private static final String K_PREV_ADB_WIFI = "helper_prev_adb_wifi";
     private static final String K_PREV_VPN = "helper_prev_vpn";
     private static final String K_NEED_TAILSCALE = "helper_need_tailscale";
-    private static final String K_NEED_SHIZUKU = "helper_need_shizuku";
+    private static final String K_NEED_ADB_SHELL = "helper_need_adb_shell";
     private static final String K_NEED_ADB_WIFI = "helper_need_adb_wifi";
     private static final String K_LAST_RESULT = "helper_last_result";
 
@@ -192,7 +191,7 @@ public final class PrivilegeManager {
         o.put("wifiConnected", wifiConnected(ctx));
         o.put("vpnActive", vpnActive(ctx));
         o.put("tailscaleInstalled", isInstalled(ctx, PKG_TAILSCALE));
-        o.put("shizukuInstalled", isInstalled(ctx, PKG_SHIZUKU));
+        o.put("adbPaired", AdbShellManager.paired(ctx));
         o.put("bankFullyAutomatic", hasWriteSecureSettings(ctx) && hasUsageAccess(ctx));
         o.put("deviceOwner", "not_used_by_design");
         JSONObject helper = new JSONObject();
@@ -201,7 +200,7 @@ public final class PrivilegeManager {
         helper.put("since", p.getLong(K_HELPER_SINCE, 0));
         helper.put("expiresAt", p.getLong(K_HELPER_EXPIRES, 0));
         helper.put("needTailscale", p.getBoolean(K_NEED_TAILSCALE, false));
-        helper.put("needShizuku", p.getBoolean(K_NEED_SHIZUKU, false));
+        helper.put("needAdbShell", p.getBoolean(K_NEED_ADB_SHELL, false));
         helper.put("lastResult", p.getString(K_LAST_RESULT, ""));
         o.put("helperSession", helper);
         o.put("grantPlanOnceViaAdb", grantPlan());
@@ -235,8 +234,8 @@ public final class PrivilegeManager {
 
     /**
      * Bắt đầu phiên phụ trợ: lưu trạng thái trước, bật nhà phát triển/
-     * ADB/Gỡ lỗi Wi-Fi (cần WRITE_SECURE_SETTINGS + Wi-Fi), mở Tailscale/
-     * Shizuku và chạm nút bật bằng Trợ năng nếu được yêu cầu.
+     * ADB/Gỡ lỗi Wi-Fi (cần WRITE_SECURE_SETTINGS + Wi-Fi), nối ADB
+     * nhúng/mở Tailscale nếu được yêu cầu.
      */
     public static synchronized JSONObject beginHelper(Context ctx, JSONObject req)
             throws Exception {
@@ -257,7 +256,8 @@ public final class PrivilegeManager {
         FloatingButton.eventIfIdle(ctx, "helper_on", "Đang bật app phụ trợ", req.optString("purpose", ""), "");
         SharedPreferences p = prefs(ctx);
         boolean needTailscale = req.optBoolean("needTailscale", true);
-        boolean needShizuku = req.optBoolean("needShizuku", false);
+        boolean needAdbShell = req.optBoolean("needAdbShell", false)
+                || req.optBoolean("needShizuku", false);
         boolean needAdbWifi = req.optBoolean("needAdbWifi", true);
         long ttlMs = Math.max(60000, Math.min(req.optLong("ttlMs", 1800000), 7200000));
         String purpose = req.optString("purpose", "install_or_diagnose");
@@ -266,13 +266,13 @@ public final class PrivilegeManager {
             // không chỉ OR cờ. Nhu cầu đã có từ trước không mở lại
             // (không đưa app phụ trợ lên tiền cảnh thừa).
             boolean oldTailscale = p.getBoolean(K_NEED_TAILSCALE, false);
-            boolean oldShizuku = p.getBoolean(K_NEED_SHIZUKU, false);
+            boolean oldAdbShell = p.getBoolean(K_NEED_ADB_SHELL, false);
             boolean oldAdbWifi = p.getBoolean(K_NEED_ADB_WIFI, false);
             long expires = Math.max(p.getLong(K_HELPER_EXPIRES, 0),
                     System.currentTimeMillis() + ttlMs);
             SharedPreferences.Editor e = p.edit()
                 .putBoolean(K_NEED_TAILSCALE, oldTailscale || needTailscale)
-                .putBoolean(K_NEED_SHIZUKU, oldShizuku || needShizuku)
+                .putBoolean(K_NEED_ADB_SHELL, oldAdbShell || needAdbShell)
                 .putBoolean(K_NEED_ADB_WIFI, oldAdbWifi || needAdbWifi)
                 .putLong(K_HELPER_EXPIRES, expires)
                 .putString(K_HELPER_PURPOSE,
@@ -288,13 +288,10 @@ public final class PrivilegeManager {
                 openHelperApp(ctx, PKG_TAILSCALE,
                         new String[]{"Connect", "Kết nối", "Bật"},
                         "tailscale_open_failed;", err);
-            // alreadyActive + needShizuku: ensure shell đồng bộ
-            // (tự bật/bind, chờ binder sống thật) rồi mới mở băng
-            // Hail/Termux như begin mới. Kể cả oldShizuku đã true:
-            // binder có thể chết giữa phiên, ensure idempotent.
-            // Bản cũ mở Shizuku + chạm Start async rồi mở băng ngay
-            // nên unfreeze fail binder_not_alive vì race.
-            if (needShizuku) ensureShizukuThenUnfreeze(ctx, err);
+            // alreadyActive + needAdbShell: ensure ADB đồng bộ rồi
+            // mới mở băng Termux; ensure idempotent kể cả đã cần từ
+            // trước (kết nối có thể chết giữa phiên).
+            if (needAdbShell) ensureAdbThenUnfreeze(ctx, err);
             AppState.audit(ctx, "HELPER_BEGIN_ALREADY_ACTIVE",
                     purpose + " expires=" + expires + " err=" + err);
             startMonitor(ctx);
@@ -318,7 +315,7 @@ public final class PrivilegeManager {
                 .putInt(K_PREV_ADB_WIFI, Math.max(0, prevAdbWifi))
                 .putBoolean(K_PREV_VPN, prevVpn)
                 .putBoolean(K_NEED_TAILSCALE, needTailscale)
-                .putBoolean(K_NEED_SHIZUKU, needShizuku)
+                .putBoolean(K_NEED_ADB_SHELL, needAdbShell)
                 .putBoolean(K_NEED_ADB_WIFI, needAdbWifi)
                 .apply();
 
@@ -328,10 +325,10 @@ public final class PrivilegeManager {
             openHelperApp(ctx, PKG_TAILSCALE,
                     new String[]{"Connect", "Kết nối", "Bật"},
                     "tailscale_open_failed;", err);
-        // Chỉ ensure Shizuku + mở băng Hail/Termux khi phiên thật
-        // cần; không cần thì giữ nguyên đóng băng, cuối phiên
-        // freezePackages tự bật shell để đóng băng nếu còn mở.
-        if (needShizuku) ensureShizukuThenUnfreeze(ctx, err);
+        // Chỉ ensure ADB + mở băng Termux khi phiên thật cần;
+        // không cần thì giữ đóng băng, cuối phiên freezePackages
+        // tự nối shell để đóng băng nếu còn mở.
+        if (needAdbShell) ensureAdbThenUnfreeze(ctx, err);
         AppState.audit(ctx, "HELPER_BEGIN", purpose + " err=" + err);
         startMonitor(ctx);
         return new JSONObject().put("ok", err.length() == 0)
@@ -339,23 +336,22 @@ public final class PrivilegeManager {
                 .put("privileges", status(ctx));
     }
 
-    /** Ensure shell canonical cho phiên helper (begin tường minh
-     *  nên được xin cấp quyền Shizuku một lần nếu chưa có), shell
-     *  sẵn sàng thật mới mở băng; ensure fail ghi đúng nguyên nhân
-     *  và không mở băng mù. */
-    private static void ensureShizukuThenUnfreeze(Context ctx,
+    /** Ensure ADB canonical cho phiên helper (chưa ghép thì báo
+     *  thẻ ghép một lần), shell sẵn sàng thật mới mở băng; ensure
+     *  fail ghi đúng nguyên nhân, không mở băng mù. */
+    private static void ensureAdbThenUnfreeze(Context ctx,
             StringBuilder err) {
         try {
             JSONObject ensure = NearRootManager.ensureShell(ctx,
-                    "phiên helper cần Shizuku", true, null);
+                    "phiên helper cần ADB shell", true, null);
             if (!ensure.optBoolean("ok", false)) {
-                err.append("shizuku_ensure_failed:")
+                err.append("adb_shell_ensure_failed:")
                    .append(ensure.optString("error", "unknown"))
                    .append(";");
                 return;
             }
         } catch (Exception e) {
-            err.append("shizuku_ensure_failed:")
+            err.append("adb_shell_ensure_failed:")
                .append(e.getClass().getSimpleName()).append(":")
                .append(e.getMessage()).append(";");
             return;
@@ -363,12 +359,11 @@ public final class PrivilegeManager {
         unfreezeHelperApps(ctx, err);
     }
 
-    /** Mở băng Hail/Termux (đường duy nhất cho begin mới và
-     *  alreadyActive needShizuku). Lỗi mở băng ghi thật vào err,
-     *  không nuốt; chưa cài thì bỏ qua. */
+    /** Mở băng Termux (đường duy nhất begin mới/alreadyActive).
+     *  Lỗi ghi thật vào err; chưa cài thì bỏ qua. Hail đã bỏ. */
     private static void unfreezeHelperApps(Context ctx,
             StringBuilder err) {
-        for (String pkg : new String[]{"com.aistra.hail", "com.termux"}) {
+        for (String pkg : new String[]{"com.termux"}) {
             if (isInstalled(ctx, pkg)) {
                 try {
                     JSONObject r = NearRootManager.helperFreeze(ctx,
@@ -428,6 +423,9 @@ public final class PrivilegeManager {
         boolean aegisTurnedTailscaleOn = wasActive
                 && p.getBoolean(K_NEED_TAILSCALE, false)
                 && !p.getBoolean(K_PREV_VPN, false);
+        // Ownership canonical giữ nguyên tới khi CleanOff đọc lại
+        // VPN tắt thật mới xóa; broadcast async ở đây không đủ.
+        if (aegisTurnedTailscaleOn) CleanOffState.markTailscaleOwned(ctx);
         if (aegisTurnedTailscaleOn && vpnActive(ctx)) {
             try {
                 Intent i = new Intent("com.tailscale.ipn.DISCONNECT_VPN");
@@ -445,15 +443,12 @@ public final class PrivilegeManager {
                 .put("aegisTurnedTailscaleOn", aegisTurnedTailscaleOn);
     }
 
-    /** Đóng băng Hail/Termux một lượt canonical (đường duy nhất
-     *  cho endHelper active và alreadyInactive): freezePackages tự
-     *  bật/bind Shizuku khi binder chết rồi teardown phần đã bật,
-     *  nên phiên không cần Shizuku (0.9.113) vẫn đóng băng được
-     *  thay vì fail shizuku_binder_not_alive. Lỗi nêu nguyên nhân. */
+    /** Đóng băng Termux một lượt canonical: freezePackages tự
+     *  nối ADB khi chưa nối rồi teardown phần đã bật. Hail đã bỏ. */
     private static void freezeHelperApps(Context ctx, StringBuilder err) {
         try {
             JSONObject batch = NearRootManager.freezePackages(ctx,
-                    new String[]{"com.termux", "com.aistra.hail"}, null);
+                    new String[]{"com.termux"}, null);
             if (!batch.optBoolean("ok", false)) {
                 String e = batch.optString("error", "freeze_failed");
                 err.append(e.isEmpty() ? "freeze_failed" : e);
@@ -510,7 +505,7 @@ public final class PrivilegeManager {
         // openApp/restore dev bên dưới, không chỉ lúc bắt đầu.
         if (!p.getBoolean(K_HELPER_ACTIVE, false)) {
             // Cờ phiên tắt chưa phải helper đã đóng băng (crash/begin
-            // fail để lại Hail/Termux mở): freeze-kiểm chứng thật rồi
+            // fail để lại Termux mở): freeze-kiểm chứng thật rồi
             // mới ok, không alreadyInactive ok giả.
             StringBuilder err = new StringBuilder();
             freezeHelperApps(ctx, err);
@@ -526,12 +521,12 @@ public final class PrivilegeManager {
                     .put("privileges", status(ctx));
         }
         StringBuilder err = new StringBuilder();
-        // Đóng băng Hail/Termux TRƯỚC khi tắt Shizuku/Tailscale/dev:
+        // Đóng băng Termux TRƯỚC khi ngắt ADB/Tailscale/dev:
         // freeze cần shell còn sống (bản cũ tắt Shizuku trước nên
         // freeze fail, cleanVerified=false). Probe đã đóng băng thì
         // verified không cần shell. Lỗi ghi thật, không generic.
         freezeHelperApps(ctx, err);
-        // Sau freeze mới tắt Tailscale/Shizuku nếu trước phiên đang tắt.
+        // Sau freeze mới tắt Tailscale/ADB nếu trước phiên đang tắt.
         if (BankMode.isActive(ctx))
             return bankGuardEnd(ctx, source, err);
         if (p.getBoolean(K_NEED_TAILSCALE, false) && !p.getBoolean(K_PREV_VPN, false)
@@ -545,24 +540,22 @@ public final class PrivilegeManager {
         }
         if (BankMode.isActive(ctx))
             return bankGuardEnd(ctx, source, err);
-        // Ngắt bind của Aegis; phiên đã cần Shizuku thì dừng server
-        // đồng bộ + chờ binder chết thật (bản cũ mở app + chạm Stop
-        // async kể cả khi binder đã chết, rồi chờ shellReady).
-        // Server có từ trước mà phiên không cần: không đụng.
+        // Ngắt ADB shell của Aegis đồng bộ + đọc lại; dev/ADB hệ
+        // thống khôi phục snapshot ở bước restore ngay dưới.
         try { NearRootManager.unbind(ctx); } catch (Exception ignored) {}
-        if (p.getBoolean(K_NEED_SHIZUKU, false)
-                && NearRootManager.binderAlive()) {
+        if (p.getBoolean(K_NEED_ADB_SHELL, false)
+                && NearRootManager.adbConnected()) {
             if (BankMode.isActive(ctx))
                 return bankGuardEnd(ctx, source, err);
             try {
                 JSONObject stop = NearRootManager
-                        .stopShizukuServer(ctx, null);
+                        .stopAdbShell(ctx, null);
                 if (!stop.optBoolean("ok", false))
-                    err.append("shizuku_stop_failed:")
+                    err.append("adb_shell_stop_failed:")
                        .append(stop.optString("error", "unknown"))
                        .append(";");
             } catch (Exception e) {
-                err.append("shizuku_stop_failed:")
+                err.append("adb_shell_stop_failed:")
                    .append(e.getClass().getSimpleName()).append(":")
                    .append(e.getMessage()).append(";");
             }
@@ -594,7 +587,7 @@ public final class PrivilegeManager {
         if (bankAtRestore)
             return bankGuardEnd(ctx, source, err);
         // Readback thật sau restore + tap async: putGlobal/tap gửi
-        // đi chưa phải đã khôi phục. VPN/Shizuku chờ đọc lại tối đa
+        // đi chưa phải đã khôi phục. VPN/ADB chờ đọc lại tối đa
         // ~8s; bank vào giữa chừng thì dừng chờ, báo lỗi rõ.
         if (hasWriteSecureSettings(ctx)) {
             if (getGlobal(ctx, "adb_wifi_enabled")
@@ -622,18 +615,18 @@ public final class PrivilegeManager {
             }
             if (vpnActive(ctx)) err.append("tailscale_still_on_readback;");
         }
-        if (p.getBoolean(K_NEED_SHIZUKU, false)) {
+        if (p.getBoolean(K_NEED_ADB_SHELL, false)) {
             boolean shellReady = true;
             for (int i = 0; i < 32; i++) {
                 shellReady = NearRootManager.shellReady()
-                        || NearRootManager.binderAlive();
+                        || NearRootManager.adbConnected();
                 if (!shellReady || BankMode.isActive(ctx)) break;
                 try { Thread.sleep(250); }
                 catch (InterruptedException e) {
                     Thread.currentThread().interrupt(); break;
                 }
             }
-            if (shellReady) err.append("shizuku_still_alive_readback;");
+            if (shellReady) err.append("adb_shell_still_connected_readback;");
         }
         String result = "source=" + source + " err=" + err
                 + " dev=" + getGlobal(ctx, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED)

@@ -378,19 +378,19 @@ public final class AegisLogicTest {
         String[] canon = AegisLogic.canonicalAgents();
         check("canonical đủ Lead+6 đúng thứ tự",
                 canon.length == 7 && "Lead".equals(canon[0])
-                && "Code-Android".equals(canon[1])
-                && "Code-Helper".equals(canon[2])
-                && "UI-Panel".equals(canon[3])
-                && "UI-Icon".equals(canon[4])
-                && "Debug-Logic".equals(canon[5])
+                && "Code-Main".equals(canon[1])
+                && "Code-Sup".equals(canon[2])
+                && "UI-Emulator".equals(canon[3])
+                && "UI-Device".equals(canon[4])
+                && "Debug-Emulator".equals(canon[5])
                 && "Debug-Device".equals(canon[6]));
         canon[0] = "Hacker";
         check("canonicalAgents trả bản sao",
                 "Lead".equals(AegisLogic.canonicalAgents()[0]));
         check("chuẩn hoá tên agent tự do về canonical",
-                "Code-Android".equals(
+                "Code-Main".equals(
                         AegisLogic.canonicalAgentName("code android"))
-                && "UI-Panel".equals(
+                && "UI-Emulator".equals(
                         AegisLogic.canonicalAgentName("UI_Panel"))
                 && "Debug-Device".equals(
                         AegisLogic.canonicalAgentName(" debug-device "))
@@ -402,7 +402,7 @@ public final class AegisLogicTest {
                 && !AegisLogic.isCanonicalAgent("Code"));
         check("validator nhận 6 subagent mới + vai cũ, từ chối lạ",
                 AegisLogic.progressValidationError("processing", 1, 4, 0,
-                        0, 0, "Code-Android", "t", "d", "", "n", "",
+                        0, 0, "Code-Main", "t", "d", "", "n", "",
                         1000) == null
                 && AegisLogic.progressValidationError("processing", 1, 4,
                         0, 0, 0, "Debug-Device", "t", "d", "", "n", "",
@@ -413,16 +413,16 @@ public final class AegisLogicTest {
                 && AegisLogic.progressValidationError("processing", 1, 4,
                         0, 0, 0, "Code-IOS", "t", "d", "", "n", "",
                         1000) != null);
-        check("Build không đè Code-Android tươi, subagent bằng vai "
+        check("Build không đè Code-Main tươi, subagent bằng vai "
                 + "heartbeat không lật pha, tiến bước thì chuyển",
-                !AegisLogic.acceptMainPhase(true, "Code-Android",
+                !AegisLogic.acceptMainPhase(true, "Code-Main",
                         "processing", 2, 1, 8, 5000, "Build",
                         "processing", 1, 0, 8)
-                && !AegisLogic.acceptMainPhase(true, "Code-Android",
-                        "processing", 2, 1, 8, 5000, "UI-Panel",
+                && !AegisLogic.acceptMainPhase(true, "Code-Main",
+                        "processing", 2, 1, 8, 5000, "UI-Emulator",
                         "processing", 2, 1, 8)
-                && AegisLogic.acceptMainPhase(true, "Code-Android",
-                        "processing", 2, 1, 8, 5000, "UI-Panel",
+                && AegisLogic.acceptMainPhase(true, "Code-Main",
+                        "processing", 2, 1, 8, 5000, "UI-Emulator",
                         "processing", 3, 2, 8));
         check("agentStateVi đủ hoạt động/kẹt/xong/mất tín hiệu/tắt",
                 "Đang hoạt động".equals(AegisLogic.agentStateVi(
@@ -477,6 +477,40 @@ public final class AegisLogicTest {
                         t0 + 10, "processing") == 0
                 && AegisLogic.phaseQueueDelayMs("done", t0, t0 + 10,
                         "done") == 0);
+        check("bước con cùng state giữ 1,5s, heartbeat trùng áp ngay, "
+                + "stuck/phone-op chen ngay",
+                AegisLogic.phaseQueueDelayMs("processing", t0,
+                        t0 + 100, "processing", true)
+                        == AegisLogic.PHASE_MIN_HOLD_MS - 100
+                && AegisLogic.phaseQueueDelayMs("processing", t0,
+                        t0 + AegisLogic.PHASE_MIN_HOLD_MS,
+                        "processing", true) == 0
+                && AegisLogic.phaseQueueDelayMs("processing", t0,
+                        t0 + 100, "processing", false) == 0
+                && AegisLogic.phaseQueueDelayMs("processing", t0,
+                        t0 + 100, "stuck", true) == 0
+                && AegisLogic.phaseQueueDelayMs("processing", t0,
+                        t0 + 100, "executing", true) == 0
+                && AegisLogic.phaseHoldBeforeNextMs("processing",
+                        "processing", true)
+                        == AegisLogic.PHASE_MIN_HOLD_MS
+                && AegisLogic.phaseHoldBeforeNextMs("processing",
+                        "processing", false) == 0);
+        check("heartbeat khôi phục cả done/idle nhịp chậm 1s",
+                AegisLogic.heartbeatRuns(false, false, "done")
+                && AegisLogic.heartbeatRuns(false, false, "idle")
+                && !AegisLogic.heartbeatRuns(false, false, "stuck")
+                && AegisLogic.heartbeatIntervalMs(false, false,
+                        "done") == 1000L
+                && AegisLogic.heartbeatIntervalMs(true, false,
+                        "processing") == 50L);
+        check("validator done bắt doneDetail, detail không thay",
+                AegisLogic.progressValidationError("done", 4, 4, 4,
+                        0, 0, "Lead", "Xong", "đang làm", "",
+                        "", "", 1000) != null
+                && AegisLogic.progressValidationError("done", 4, 4, 4,
+                        0, 0, "Lead", "Xong", "", "xong thật",
+                        "", "", 1000) == null);
         check("stuck/confirmation/phone-op chen ngay cả khi giữ done",
                 AegisLogic.phasePreemptsHold("stuck")
                 && AegisLogic.phasePreemptsHold("needs_confirmation")
@@ -532,7 +566,7 @@ public final class AegisLogicTest {
                 && !AegisLogic.iconShouldRestore(true, true, false, false)
                 && !AegisLogic.iconShouldRestore(true, false, true, false)
                 && !AegisLogic.iconShouldRestore(true, false, false, true));
-        // UI-Icon FAIL 0.9.114 (1): smallOp cũ không che terminal,
+        // UI-Device FAIL 0.9.114 (1): smallOp cũ không che terminal,
         // chỉ smallOp/phone-op mới hơn pha hiện mới hiện tiêu đề.
         check("smallOp cũ xóa khi done/stuck/cancelled áp",
                 AegisLogic.smallOpClearsOnTerminal("done", t0, t0 + 100)
@@ -566,7 +600,7 @@ public final class AegisLogicTest {
                 && AegisLogic.bubbleTitleSource("processing", t0,
                         t0 + 500, false, 0, false, t0 + 7000)
                         == AegisLogic.BUBBLE_TITLE_PHASE);
-        // UI-Icon FAIL 0.9.114 (2): phone-op chen icon/bubble ở
+        // UI-Device FAIL 0.9.114 (2): phone-op chen icon/bubble ở
         // done/idle, giây tính từ lane, begin lane đầu hiện bubble.
         check("phoneOpBegin done/idle hiện nhãn lane mới hơn pha",
                 AegisLogic.bubbleTitleSource("done", t0, 0,

@@ -3,6 +3,7 @@ package vn.hao.phonecontrol;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.provider.Settings;
 
 import org.json.JSONArray;
@@ -19,9 +20,12 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * Chuẩn khi TẮT (mọi đường: nút Bật/Tắt, Dừng khẩn cấp, lệnh Lead,
  * đối soát lúc mở app/boot khi đang tắt):
- *  - development_settings_enabled / adb_enabled / adb_wifi_enabled = 0
- *    (chỉ mở lại theo nhu cầu helper khi AI bật; không khôi phục giá trị
- *    1 cũ vì đó chính là trạng thái bẩn chặn ngân hàng/app khác),
+ *  - development_settings_enabled / adb_enabled / adb_wifi_enabled khôi
+ *    phục đúng snapshot lúc Bật (trước Bật tắt thì tắt 0/0/0 sạch ngân
+ *    hàng; Hào/Lead đã bật sẵn trước Bật thì giữ nguyên trạng thái của
+ *    Hào, BankMode tự tắt khi vào ngân hàng). Emulator: không ghi
+ *    adb_enabled/dev (adbd là đường harness, ghi 0 làm device offline
+ *    + logcat rỗng, root cause Actions PR5 run 52669246300),
  *  - gỡ Trợ năng của chính Aegis khỏi enabled_accessibility_services
  *    + disableSelf() thật (bật lại tự đăng ký khi có WRITE_SECURE_SETTINGS),
  *  - kết thúc phiên helper không mở app tiền cảnh/chạm nút,
@@ -42,6 +46,136 @@ public final class CleanOffState {
     private static final String K_ROT_HAS = "clean_snapshot_rotation_has";
     private static final String K_BOOT_TAILSCALE_ON = "bootstrap_turned_tailscale_on";
     private static final String K_BOOT_PREV_VPN = "bootstrap_prev_vpn";
+    // Ownership Tailscale canonical duy nhất (0.9.115): Bootstrap,
+    // PrivilegeManager, CleanOff, biên nhận dùng chung một cờ bền.
+    static final String K_TS_OWNED = "tailscale_owned_by_aegis";
+    static final String K_TS_PREV = "tailscale_prev_vpn_snapshot";
+    static final String K_TS_PREV_HAS = "tailscale_prev_vpn_has";
+    // Snapshot dev/ADB/Gỡ lỗi Wi-Fi lúc Bật (canonical duy nhất):
+    // CleanOff khôi phục đúng snapshot, không tắt mù trạng thái
+    // Hào/Lead đã có trước khi Bật.
+    static final String K_DEV_SNAP_HAS = "clean_snapshot_dev_has";
+    static final String K_DEV_SNAP_DEV = "clean_snapshot_dev";
+    static final String K_DEV_SNAP_ADB = "clean_snapshot_adb";
+    static final String K_DEV_SNAP_WIFI = "clean_snapshot_adb_wifi";
+
+    /** Emulator (Actions KVM): adbd là đường điều khiển harness. */
+    static boolean isEmulator() {
+        try {
+            String fp = Build.FINGERPRINT == null ? "" : Build.FINGERPRINT;
+            String model = Build.MODEL == null ? "" : Build.MODEL;
+            String product = Build.PRODUCT == null ? "" : Build.PRODUCT;
+            if (fp.contains("generic") || fp.contains("emulator")
+                    || fp.contains("sdk_gphone") || model.contains("Emulator")
+                    || model.contains("sdk_gphone")
+                    || product.contains("sdk_gphone")
+                    || product.contains("emulator")) return true;
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            Object v = sp.getMethod("get", String.class, String.class)
+                    .invoke(null, "ro.kernel.qemu", "0");
+            return "1".equals(String.valueOf(v));
+        } catch (Throwable ignored) { return false; }
+    }
+
+    static boolean devSnapshotHas(Context ctx) {
+        return prefs(ctx).getBoolean(K_DEV_SNAP_HAS, false);
+    }
+
+    /** Đích dev/adb/wifi sau tắt: snapshot lúc Bật, chưa có snapshot
+     *  (lượt cũ) thì 0 sạch. index 0=dev 1=adb 2=adbWifi. */
+    static int devTarget(Context ctx, int index) {
+        SharedPreferences p = prefs(ctx);
+        if (!p.getBoolean(K_DEV_SNAP_HAS, false)) return 0;
+        if (index == 0) return p.getInt(K_DEV_SNAP_DEV, 0);
+        if (index == 1) return p.getInt(K_DEV_SNAP_ADB, 0);
+        return p.getInt(K_DEV_SNAP_WIFI, 0);
+    }
+
+    /** Dev/ADB đã ở đích snapshot chưa. Emulator luôn đạt đích phần
+     *  dev/ADB (harness giữ adbd, ghi rõ emulator trong status/detail,
+     *  không tuyên bố đã tắt dev trên emulator). Unknown (-1) trên
+     *  máy thật = chưa đạt, không sạch giả. */
+    static boolean devAtTarget(Context ctx) {
+        if (isEmulator()) return true;
+        return getGlobal(ctx, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED)
+                        == devTarget(ctx, 0)
+                && getGlobal(ctx, Settings.Global.ADB_ENABLED)
+                        == devTarget(ctx, 1)
+                && getGlobal(ctx, "adb_wifi_enabled")
+                        == devTarget(ctx, 2);
+    }
+
+    static String devTargetDetail(Context ctx) {
+        int dev = getGlobal(ctx,
+                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED);
+        int adb = getGlobal(ctx, Settings.Global.ADB_ENABLED);
+        int wifi = getGlobal(ctx, "adb_wifi_enabled");
+        if (isEmulator())
+            return "Emulator: giữ dev/ADB cho harness (đọc thật "
+                    + dev + "/" + adb + "/" + wifi
+                    + "), không ghi adb_enabled kẻo device offline";
+        return "Nhà phát triển/ADB/Gỡ lỗi Wi-Fi = " + dev + "/" + adb
+                + "/" + wifi + ", đích snapshot lúc Bật = "
+                + devTarget(ctx, 0) + "/" + devTarget(ctx, 1) + "/"
+                + devTarget(ctx, 2);
+    }
+
+    /** Khôi phục dev/ADB/wifi về snapshot, đọc lại thật. Emulator
+     *  không ghi (giữ adbd harness). Trả true khi ở đích. */
+    private static boolean restoreDevTarget(Context app,
+            StringBuilder err) {
+        if (isEmulator()) return true;
+        if (!putGlobal(app, "adb_wifi_enabled", devTarget(app, 2)))
+            err.append("adb_wifi_restore_failed;");
+        if (!putGlobal(app, Settings.Global.ADB_ENABLED,
+                devTarget(app, 1)))
+            err.append("adb_restore_failed;");
+        if (!putGlobal(app,
+                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                devTarget(app, 0)))
+            err.append("dev_restore_failed;");
+        return devAtTarget(app);
+    }
+
+    static void clearDevSnapshot(Context ctx) {
+        prefs(ctx).edit().putBoolean(K_DEV_SNAP_HAS, false).apply();
+    }
+
+    /** Aegis có sở hữu lượt bật Tailscale hiện tại không (kể cả cờ
+     *  legacy bootstrap/helper của bản cũ chưa teardown). */
+    static boolean tailscaleOwned(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        return p.getBoolean(K_TS_OWNED, false)
+                || (p.getBoolean(K_BOOT_TAILSCALE_ON, false)
+                        && !p.getBoolean(K_BOOT_PREV_VPN, false))
+                || (p.getBoolean("helper_active", false)
+                        && p.getBoolean("helper_need_tailscale", false)
+                        && !p.getBoolean("helper_prev_vpn", false));
+    }
+    static boolean tailscalePrevHas(Context ctx) {
+        return prefs(ctx).getBoolean(K_TS_PREV_HAS, false);
+    }
+    static boolean tailscalePrevVpn(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        if (p.getBoolean(K_TS_PREV_HAS, false))
+            return p.getBoolean(K_TS_PREV, false);
+        return p.getBoolean(K_BOOT_PREV_VPN, false)
+                || p.getBoolean("helper_prev_vpn", false);
+    }
+    static void markTailscaleOwned(Context ctx) {
+        prefs(ctx).edit().putBoolean(K_TS_OWNED, true).apply();
+    }
+    static void clearTailscaleOwned(Context ctx) {
+        prefs(ctx).edit().putBoolean(K_TS_OWNED, false)
+                .putBoolean(K_BOOT_TAILSCALE_ON, false).apply();
+    }
+    /** Đích VPN sau tắt: owned -> tắt; không owned -> khớp prev. */
+    static boolean tailscaleTargetReached(Context ctx) {
+        boolean vpn = PrivilegeManager.vpnActive(ctx);
+        if (tailscaleOwned(ctx)) return !vpn;
+        if (tailscalePrevHas(ctx)) return vpn == tailscalePrevVpn(ctx);
+        return true;
+    }
 
     private static final ExecutorService LANE = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "aegis-clean-off");
@@ -103,8 +237,33 @@ public final class CleanOffState {
 
     /** Chụp trạng thái của Hào lúc Bật để Tắt khôi phục đúng (xoay màn hình). */
     public static void snapshotOnStart(Context ctx) {
+        // Chụp dev/ADB/wifi của Hào lúc Bật; snapshot lượt trước
+        // chưa teardown xong thì giữ prev cũ, không chụp đè trạng
+        // thái Aegis đã bật trong phiên.
+        if (!devSnapshotHas(ctx)) {
+            prefs(ctx).edit()
+                    .putBoolean(K_DEV_SNAP_HAS, true)
+                    .putInt(K_DEV_SNAP_DEV, Math.max(0, getGlobal(ctx,
+                            Settings.Global.DEVELOPMENT_SETTINGS_ENABLED)))
+                    .putInt(K_DEV_SNAP_ADB, Math.max(0, getGlobal(ctx,
+                            Settings.Global.ADB_ENABLED)))
+                    .putInt(K_DEV_SNAP_WIFI, Math.max(0,
+                            getGlobal(ctx, "adb_wifi_enabled")))
+                    .apply();
+        }
+        // Chụp VPN của Hào lúc Bật để tắt khôi phục đúng; còn
+        // ownership lượt trước chưa teardown thì giữ prev cũ.
+        if (!tailscaleOwned(ctx)) {
+            prefs(ctx).edit()
+                    .putBoolean(K_TS_PREV, PrivilegeManager.vpnActive(ctx))
+                    .putBoolean(K_TS_PREV_HAS, true)
+                    .putBoolean(K_TS_OWNED, false).apply();
+        }
         RotationGuard.Snapshot s = RotationGuard.snapshot(ctx);
-        if (s == null) return;
+        if (s == null) {
+            prefs(ctx).edit().putBoolean(K_CLEAN_VERIFIED, false).apply();
+            return;
+        }
         prefs(ctx).edit()
                 .putBoolean(K_ROT_HAS, true)
                 .putInt(K_ROT_ACCEL, s.accelerometer)
@@ -131,10 +290,10 @@ public final class CleanOffState {
         }
     }
 
-    /** Hail/Termux đóng băng kiểm chứng thật (suspended hoặc chưa
-     *  cài, probe verified). Disabled chưa suspended = bẩn. */
+    /** Termux đóng băng kiểm chứng thật (suspended hoặc chưa cài,
+     *  probe verified). Disabled chưa suspended = bẩn. Hail đã bỏ. */
     static boolean freezeClean(Context ctx) {
-        for (String pkg : new String[]{"com.aistra.hail", "com.termux"}) {
+        for (String pkg : new String[]{"com.termux"}) {
             JSONObject probe = NearRootManager.packageFreezeProbe(ctx, pkg);
             boolean ok = AegisLogic.freezeTargetReached(
                     probe.optBoolean("verified"),
@@ -158,12 +317,13 @@ public final class CleanOffState {
                 .probeItem(ctx, "virtual_display").optString("state"));
         boolean vlmProbeOff = "off".equals(ShutdownReceipt
                 .probeItem(ctx, "vlm").optString("state"));
-        return getGlobal(ctx, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) != 0
-                || getGlobal(ctx, Settings.Global.ADB_ENABLED) != 0
-                || getGlobal(ctx, "adb_wifi_enabled") != 0
+        return !devAtTarget(ctx)
                 || BankMode.isAccessibilityListed(ctx)
                 || p.getBoolean("helper_active", false)
-                || p.getBoolean(K_BOOT_TAILSCALE_ON, false)
+                || tailscaleOwned(ctx)
+                || (tailscalePrevHas(ctx) && tailscalePrevVpn(ctx)
+                        && !PrivilegeManager.vpnActive(ctx)
+                        && !LocalAgent.enabled)
                 || !freezeClean(ctx)
                 || NearRootManager.shellReady()
                 || !vdProbeOff || !vlmProbeOff
@@ -176,20 +336,34 @@ public final class CleanOffState {
     static JSONArray dirtyReasons(Context ctx) {
         JSONArray reasons = new JSONArray();
         SharedPreferences p = prefs(ctx);
-        if (getGlobal(ctx,
-                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) != 0)
-            reasons.put("development_settings_on");
-        if (getGlobal(ctx, Settings.Global.ADB_ENABLED) != 0)
-            reasons.put("adb_on");
-        if (getGlobal(ctx, "adb_wifi_enabled") != 0)
-            reasons.put("adb_wifi_on");
+        if (!isEmulator()) {
+            int devNow = getGlobal(ctx,
+                    Settings.Global.DEVELOPMENT_SETTINGS_ENABLED);
+            int adbNow = getGlobal(ctx, Settings.Global.ADB_ENABLED);
+            int wifiNow = getGlobal(ctx, "adb_wifi_enabled");
+            if (devNow != devTarget(ctx, 0))
+                reasons.put(devTarget(ctx, 0) == 0
+                        ? "development_settings_on"
+                        : "development_settings_not_restored");
+            if (adbNow != devTarget(ctx, 1))
+                reasons.put(devTarget(ctx, 1) == 0 ? "adb_on"
+                        : "adb_not_restored");
+            if (wifiNow != devTarget(ctx, 2))
+                reasons.put(devTarget(ctx, 2) == 0 ? "adb_wifi_on"
+                        : "adb_wifi_not_restored");
+        }
         if (BankMode.isAccessibilityListed(ctx))
             reasons.put("accessibility_listed");
         if (p.getBoolean("helper_active", false))
             reasons.put("helper_session_active");
-        if (p.getBoolean(K_BOOT_TAILSCALE_ON, false))
+        if (tailscaleOwned(ctx)) {
             reasons.put("tailscale_owned_by_aegis");
-        for (String pkg : new String[]{"com.aistra.hail", "com.termux"}) {
+            if (PrivilegeManager.vpnActive(ctx))
+                reasons.put("tailscale_still_on_owned_by_aegis");
+        } else if (tailscalePrevHas(ctx) && tailscalePrevVpn(ctx)
+                && !PrivilegeManager.vpnActive(ctx) && !LocalAgent.enabled)
+            reasons.put("tailscale_prev_on_not_restored");
+        for (String pkg : new String[]{"com.termux"}) {
             JSONObject probe = NearRootManager
                     .packageFreezeProbe(ctx, pkg);
             boolean ok = AegisLogic.freezeTargetReached(
@@ -203,7 +377,7 @@ public final class CleanOffState {
                     + ",verified=" + probe.optBoolean("verified"));
         }
         if (NearRootManager.shellReady())
-            reasons.put("shizuku_shell_still_bound");
+            reasons.put("adb_shell_still_connected");
         if (!"off".equals(ShutdownReceipt.probeItem(ctx,
                 "virtual_display").optString("state")))
             reasons.put("virtual_display_not_off");
@@ -255,14 +429,11 @@ public final class CleanOffState {
             boolean deferDevOff = !freezeClean(app);
             if (writeSecure) {
                 if (!deferDevOff) {
-                    if (!putGlobal(app, "adb_wifi_enabled", 0)) err.append("adb_wifi_off_failed;");
-                    if (!putGlobal(app, Settings.Global.ADB_ENABLED, 0)) err.append("adb_off_failed;");
-                    if (!putGlobal(app, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0))
-                        err.append("dev_off_failed;");
+                    restoreDevTarget(app, err);
                     if (!BankMode.setAccessibilityEnabled(app, false))
                         err.append("accessibility_remove_failed;");
                 }
-            } else if (!deferDevOff) {
+            } else if (!deferDevOff && !isEmulator()) {
                 err.append("no_write_secure_settings_cannot_clean;");
             }
             if (stale(gen)) return staleLightOut(out, gen);
@@ -301,15 +472,15 @@ public final class CleanOffState {
             int devNow = getGlobal(app, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED);
             int adbNow = getGlobal(app, Settings.Global.ADB_ENABLED);
             int wifiNow = getGlobal(app, "adb_wifi_enabled");
+            boolean devTargetOk = devAtTarget(app);
             if (!markIfCurrent(gen, "adb",
                     deferDevOff ? "stopping"
-                            : (devNow == 0 && adbNow == 0 && wifiNow == 0) ? "off" : "error",
+                            : devTargetOk ? "off" : "error",
                     deferDevOff
-                            ? "Đóng băng helper trước (tự bật Shizuku nếu binder chết), rồi tắt nhà phát triển/ADB/Gỡ lỗi Wi-Fi + gỡ Trợ năng"
-                            : (devNow == 0 && adbNow == 0 && wifiNow == 0)
-                            ? "Nhà phát triển/ADB/Gỡ lỗi Wi-Fi đã tắt (đọc lại 0/0/0)"
-                            : "Chưa tắt hết: nhà phát triển/ADB/Gỡ lỗi Wi-Fi = "
-                                    + devNow + "/" + adbNow + "/" + wifiNow))
+                            ? "Đóng băng helper trước (tự bật shell nếu cần), rồi khôi phục dev/ADB/Gỡ lỗi Wi-Fi về snapshot + gỡ Trợ năng"
+                            : devTargetOk
+                            ? devTargetDetail(app)
+                            : "Chưa về snapshot: " + devTargetDetail(app)))
                 return staleLightOut(out, gen);
             if (!markIfCurrent(gen, "helper",
                     prefs(app).getBoolean("helper_active", false) ? "error" : "off",
@@ -328,12 +499,12 @@ public final class CleanOffState {
                                     + rotNow.accelerometer + "/" + rotNow.userRotation
                             : "Khóa xoay chưa về snapshot lúc Bật"))
                 return staleLightOut(out, gen);
-            boolean bankClean = devNow == 0 && adbNow == 0 && wifiNow == 0
+            boolean bankClean = devTargetOk
                     && !BankMode.isAccessibilityListed(app);
             if (!markIfCurrent(gen, "bank_clean",
                     deferDevOff ? "stopping" : bankClean ? "off" : "error",
                     deferDevOff ? "Chờ đóng băng helper xong rồi tắt dev/ADB cho sạch ngân hàng"
-                            : bankClean ? "Máy sạch cho ngân hàng: dev/ADB/Trợ năng đã tắt (kiểm chứng thật)"
+                            : bankClean ? "Máy sạch: dev/ADB về snapshot lúc Bật, Trợ năng đã gỡ (kiểm chứng thật)"
                             : "Chưa sạch cho ngân hàng, xem dòng ADB/Trợ năng"))
                 return staleLightOut(out, gen);
             if (stale(gen)) return staleLightOut(out, gen);
@@ -356,8 +527,9 @@ public final class CleanOffState {
                 // Đã sạch từ lần trước: vẫn đọc thật từng dòng, không ghi
                 // cho có. Dòng nào không khớp thì degraded + heavy thật.
                 boolean rowsClean = true;
-                rowsClean &= markProbedRow(app, gen, "hail", "hail", "frozen",
-                        "Hail đã đóng băng (suspended=true)");
+                // adb_pair giữ nguyên trạng thái ghép, không tính rowsClean.
+                markProbedRow(app, gen, "adb_pair", "adb_pair", "on",
+                        "Ghép ADB giữ nguyên (một lần)");
                 rowsClean &= markProbedRow(app, gen, "termux", "termux", "frozen",
                         "Termux đã đóng băng (suspended=true)");
                 rowsClean &= markProbedRow(app, gen, "virtual_display",
@@ -365,12 +537,13 @@ public final class CleanOffState {
                         "Màn hình ảo đã tắt (đọc lại DisplayManager)");
                 rowsClean &= markProbedRow(app, gen, "vlm", "vlm", "off",
                         "VLM đã tắt (process không chạy)");
-                rowsClean &= markProbedRow(app, gen, "shizuku", "shizuku_bind", "off",
-                        "Đã ngắt bind Shizuku (shellReady=false)");
+                rowsClean &= markProbedRow(app, gen, "adb_shell", "adb_shell", "off",
+                        "Đã ngắt ADB nhúng (shellReady=false)");
                 if (!markIfCurrent(gen, "tailscale", "off",
                         PrivilegeManager.vpnActive(app) ? "VPN của bạn giữ nguyên" : "VPN đã tắt (kiểm chứng thật)"))
                     return staleLightOut(out, gen);
                 if (rowsClean) {
+                    clearDevSnapshot(app);
                     p.edit().putBoolean(K_CLEAN_VERIFIED, true)
                         .putLong(K_CLEAN_AT, System.currentTimeMillis()).apply();
                 } else {
@@ -403,10 +576,10 @@ public final class CleanOffState {
                     .put("accessibilityListed", BankMode.isAccessibilityListed(app))
                     .put("freezeClean", freezeClean(app))
                     .put("dirtyReasons", dirtyReasons(app))
-                    .put("shizukuBinderAlive",
-                            NearRootManager.binderAlive())
-                    .put("shizukuPermissionGranted",
-                            NearRootManager.permissionGranted())
+                    .put("adbConnected",
+                            NearRootManager.adbConnected())
+                    .put("adbPaired",
+                            NearRootManager.adbPaired())
                     .put("shellReady", NearRootManager.shellReady())
                     .put("heavyQueued", heavyPendingNow);
         } catch (Exception e) {
@@ -424,7 +597,9 @@ public final class CleanOffState {
         JSONObject probe = ShutdownReceipt.probeItem(app, probeId);
         String state = probe.optString("state", "unknown");
         boolean ok = wantState.equals(state)
-                || ("frozen".equals(wantState) && "not_installed".equals(state));
+                || ("frozen".equals(wantState) && "not_installed".equals(state))
+                || ("adb_pair".equals(probeId)
+                        && ("on".equals(state) || "off".equals(state)));
         if (!markIfCurrent(gen, rowId, ok ? "off" : "degraded",
                 ok ? okDetail
                         : "Chưa kiểm chứng được: " + state + " · "
@@ -495,14 +670,19 @@ public final class CleanOffState {
             StringBuilder err = new StringBuilder();
             try {
                 if (stale(gen)) return;
-                // Đóng băng Hail/Termux một lượt canonical:
-                // freezePackages tự bật/bind Shizuku khi binder chết
-                // (light đã hoãn tắt dev + gỡ Trợ năng để còn đường
-                // chạm Start), xong teardown phần đã bật kể cả fail.
-                String[] freezePkgs = {"com.termux", "com.aistra.hail"};
+                // Đóng băng Termux canonical: freezePackages tự
+                // nối ADB nhúng khi chưa nối (light hoãn khôi phục
+                // dev để còn đường nối), teardown phần đã bật.
+                // Dòng adb_pair chỉ báo trạng thái ghép thật.
+                boolean paired0 = AdbShellManager.paired(app);
+                if (!markIfCurrent(gen, "adb_pair",
+                        paired0 ? "off" : "not_needed",
+                        paired0 ? "Đã ghép ADB một lần · tắt Aegis không thu hồi ghép nối"
+                                : "Chưa ghép ADB · không có shell để ngắt"))
+                    return;
+                String[] freezePkgs = {"com.termux"};
                 for (String pkg : freezePkgs) {
-                    String row = "com.termux".equals(pkg)
-                            ? "termux" : "hail";
+                    String row = "termux";
                     JSONObject pkgProbe = NearRootManager
                             .packageFreezeProbe(app, pkg);
                     if (pkgProbe.optBoolean("verified")
@@ -511,7 +691,7 @@ public final class CleanOffState {
                                 "Chưa cài, không có gì để đóng băng (probe NameNotFound)"))
                             return;
                     } else if (!markIfCurrent(gen, row, "stopping",
-                            "Đang đóng băng (tự bật Shizuku nếu binder chết), chờ kiểm chứng suspended…")) {
+                            "Đang đóng băng qua ADB nhúng, chờ kiểm chứng suspended…")) {
                         return;
                     }
                 }
@@ -533,8 +713,7 @@ public final class CleanOffState {
                 }
                 if (stale(gen)) return;
                 for (String pkg : freezePkgs) {
-                    String row = "com.termux".equals(pkg)
-                            ? "termux" : "hail";
+                    String row = "termux";
                     JSONObject pkgProbe = NearRootManager
                             .packageFreezeProbe(app, pkg);
                     if (pkgProbe.optBoolean("verified")
@@ -598,8 +777,8 @@ public final class CleanOffState {
                 if (vlm < 0) return;
                 if (vlm == 0) err.append("vlm_off_unverified;");
                 if (stale(gen)) return;
-                if (!markIfCurrent(gen, "shizuku", "stopping",
-                        "Đang ngắt bind Shizuku…")) return;
+                if (!markIfCurrent(gen, "adb_shell", "stopping",
+                        "Đang ngắt ADB shell…")) return;
                 String unbindCause = "";
                 try {
                     if (stale(gen)) return;
@@ -607,32 +786,25 @@ public final class CleanOffState {
                 } catch (Exception e) {
                     unbindCause = e.getClass().getSimpleName() + ":" + e.getMessage();
                 }
-                // binderAlive là server Shizuku, không phải bind của Aegis:
-                // off chỉ khi probe shellReady=false.
-                int shizuku = probeRowWait(app, gen, "shizuku",
-                        "shizuku_bind", "off",
-                        "Đã ngắt bind của Aegis (shellReady=false; "
-                                + "server Shizuku không tự tắt)", unbindCause);
-                if (shizuku < 0) return;
-                if (shizuku == 0) err.append("shizuku_unbind_unverified;");
-                // Freeze + ngắt bind xong mới tắt dev/ADB/Gỡ lỗi Wi-Fi
-                // + gỡ Trợ năng (light đã hoãn cả hai khi chưa đóng
-                // băng xong để còn đường tự bật Shizuku). Freeze fail
+                // Off chỉ khi probe shellReady=false (đã disconnect).
+                int adbRow = probeRowWait(app, gen, "adb_shell",
+                        "adb_shell", "off",
+                        "Đã ngắt ADB shell của Aegis (shellReady=false)",
+                        unbindCause);
+                if (adbRow < 0) return;
+                if (adbRow == 0) err.append("adb_shell_disconnect_unverified;");
+                // Freeze + ngắt ADB xong mới khôi phục dev/ADB snapshot
+                // + gỡ Trợ năng (light hoãn khi chưa đóng băng xong
+                // để còn đường nối ADB). Freeze fail
                 // cũng dọn ở đây: sạch tối đa, lỗi freeze giữ nguyên
                 // trong err/cleanVerified=false, không để dev/Trợ
                 // năng bật ngầm. Ghi 0 rồi đọc lại thật.
                 if (stale(gen)) return;
                 if (BankMode.hasWriteSecureSettings(app)) {
-                    if (!putGlobal(app, "adb_wifi_enabled", 0))
-                        err.append("adb_wifi_off_failed;");
-                    if (!putGlobal(app, Settings.Global.ADB_ENABLED, 0))
-                        err.append("adb_off_failed;");
-                    if (!putGlobal(app,
-                            Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0))
-                        err.append("dev_off_failed;");
+                    restoreDevTarget(app, err);
                     if (!BankMode.setAccessibilityEnabled(app, false))
                         err.append("accessibility_remove_failed;");
-                } else {
+                } else if (!isEmulator()) {
                     err.append("no_write_secure_settings_cannot_clean;");
                 }
                 if (stale(gen)) return;
@@ -647,34 +819,53 @@ public final class CleanOffState {
                         Settings.Global.DEVELOPMENT_SETTINGS_ENABLED);
                 int adbNow = getGlobal(app, Settings.Global.ADB_ENABLED);
                 int wifiNow = getGlobal(app, "adb_wifi_enabled");
-                boolean devOff = devNow == 0 && adbNow == 0 && wifiNow == 0;
+                boolean devOff = devAtTarget(app);
                 if (!markIfCurrent(gen, "adb", devOff ? "off" : "error",
-                        devOff ? "Nhà phát triển/ADB/Gỡ lỗi Wi-Fi đã tắt sau đóng băng (đọc lại 0/0/0)"
-                                : "Chưa tắt hết sau đóng băng: nhà phát triển/ADB/Gỡ lỗi Wi-Fi = "
-                                        + devNow + "/" + adbNow + "/" + wifiNow))
+                        devOff ? devTargetDetail(app)
+                                : "Chưa về snapshot sau đóng băng: "
+                                        + devTargetDetail(app)))
                     return;
                 boolean bankCleanNow = devOff
                         && !BankMode.isAccessibilityListed(app);
                 if (!markIfCurrent(gen, "bank_clean",
                         bankCleanNow ? "off" : "error",
-                        bankCleanNow ? "Máy sạch cho ngân hàng: dev/ADB/Trợ năng đã tắt (kiểm chứng thật)"
+                        bankCleanNow ? "Máy sạch: dev/ADB về snapshot lúc Bật, Trợ năng đã gỡ (kiểm chứng thật)"
                                 : "Chưa sạch cho ngân hàng, xem dòng ADB/Trợ năng"))
                     return;
-                if (!devOff) err.append("dev_adb_not_off_readback;");
-                // VPN: chỉ ngắt khi Aegis đã bật Tailscale; của Hào thì giữ.
+                if (!devOff) err.append("dev_adb_not_at_snapshot_readback;");
+                // VPN canonical: Aegis sở hữu -> ngắt + đọc lại tắt
+                // thật mới xóa ownership; Hào bật sẵn -> giữ, bị tắt
+                // giữa phiên thì nối lại khôi phục prev.
                 if (stale(gen)) return;
                 SharedPreferences p = prefs(app);
-                boolean aegisTurnedVpnOn = p.getBoolean(K_BOOT_TAILSCALE_ON, false)
-                        && !p.getBoolean(K_BOOT_PREV_VPN, false);
+                boolean aegisTurnedVpnOn = tailscaleOwned(app);
+                boolean prevVpn = tailscalePrevVpn(app);
+                boolean prevHas = tailscalePrevHas(app);
                 if (aegisTurnedVpnOn && PrivilegeManager.vpnActive(app)) {
                     if (stale(gen)) return;
                     try {
                         Intent i = new Intent("com.tailscale.ipn.DISCONNECT_VPN");
                         i.setPackage(PrivilegeManager.PKG_TAILSCALE);
                         app.sendBroadcast(i);
-                    } catch (Exception ignored) {}
-                    // Broadcast async: chờ đọc lại VPN tắt thật tối đa 5s.
+                    } catch (Throwable ignored) {}
                     for (int i = 0; i < 20 && PrivilegeManager.vpnActive(app); i++) {
+                        if (stale(gen)) return;
+                        try { Thread.sleep(250); }
+                        catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                } else if (!aegisTurnedVpnOn && prevHas && prevVpn
+                        && !PrivilegeManager.vpnActive(app)
+                        && PrivilegeManager.isInstalled(app,
+                                PrivilegeManager.PKG_TAILSCALE)) {
+                    try {
+                        Intent i = new Intent("com.tailscale.ipn.CONNECT_VPN");
+                        i.setPackage(PrivilegeManager.PKG_TAILSCALE);
+                        app.sendBroadcast(i);
+                    } catch (Throwable ignored) {}
+                    for (int i = 0; i < 20 && !PrivilegeManager.vpnActive(app); i++) {
                         if (stale(gen)) return;
                         try { Thread.sleep(250); }
                         catch (InterruptedException e) {
@@ -685,32 +876,30 @@ public final class CleanOffState {
                 }
                 if (stale(gen)) return;
                 boolean vpnNow = PrivilegeManager.vpnActive(app);
-                boolean vpnDegraded = aegisTurnedVpnOn && vpnNow;
-                // VPN chưa ngắt thật thì giữ cờ sở hữu để lượt sau ngắt
-                // tiếp + biên nhận không coi là VPN của Hào; ngắt thật
-                // (hoặc không phải của Aegis) mới xóa cờ.
+                boolean vpnDegraded = aegisTurnedVpnOn ? vpnNow
+                        : (prevHas && prevVpn && !vpnNow);
                 synchronized (GEN_LOCK) {
                     if (stale(gen)) return;
-                    if (!vpnDegraded)
-                        p.edit().putBoolean(K_BOOT_TAILSCALE_ON, false)
-                                .apply();
+                    if (aegisTurnedVpnOn && !vpnNow) clearTailscaleOwned(app);
                 }
                 if (!markIfCurrent(gen, "tailscale",
                         vpnDegraded ? "degraded" : "off",
                         aegisTurnedVpnOn
                                 ? (vpnNow ? "Đã gửi ngắt VPN nhưng VPN vẫn còn nối (chưa kiểm chứng tắt)"
                                         : "VPN Aegis bật đã ngắt (kiểm chứng thật)")
-                                : (vpnNow ? "VPN của bạn giữ nguyên, Aegis không đụng"
-                                        : "VPN đã tắt (kiểm chứng thật)")))
+                                : prevHas && prevVpn
+                                        ? (vpnNow ? "VPN của bạn giữ nguyên/khôi phục (kiểm chứng thật)"
+                                                : "VPN của bạn chưa khôi phục được")
+                                        : (vpnNow ? "VPN của bạn giữ nguyên, Aegis không đụng"
+                                                : "VPN đã tắt (kiểm chứng thật)")))
                     return;
-                if (vpnDegraded) err.append("tailscale_still_on;");
+                if (vpnDegraded) err.append(aegisTurnedVpnOn
+                        ? "tailscale_still_on;" : "tailscale_prev_not_restored;");
                 if (stale(gen)) return;
                 // cleanVerified chỉ khi đọc lại thật đủ mọi mục nặng,
                 // không suy từ err rỗng một mình.
                 boolean clean = err.length() == 0
-                        && getGlobal(app, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == 0
-                        && getGlobal(app, Settings.Global.ADB_ENABLED) == 0
-                        && getGlobal(app, "adb_wifi_enabled") == 0
+                        && devAtTarget(app)
                         && !BankMode.isAccessibilityListed(app)
                         && freezeClean(app)
                         && !NearRootManager.shellReady()
@@ -718,9 +907,12 @@ public final class CleanOffState {
                                 "virtual_display").optString("state"))
                         && "off".equals(ShutdownReceipt.probeItem(app,
                                 "vlm").optString("state"))
-                        && !p.getBoolean("helper_active", false);
+                        && !p.getBoolean("helper_active", false)
+                        && tailscaleTargetReached(app)
+                        && !tailscaleOwned(app);
                 synchronized (GEN_LOCK) {
                     if (stale(gen)) return;
+                    if (clean) clearDevSnapshot(app);
                     p.edit().putBoolean(K_CLEAN_VERIFIED, clean)
                             .putLong(K_CLEAN_AT,
                                     System.currentTimeMillis())
@@ -777,6 +969,13 @@ public final class CleanOffState {
                 .put("adbWifiEnabled", getGlobal(ctx, "adb_wifi_enabled"))
                 .put("accessibilityListed", BankMode.isAccessibilityListed(ctx))
                 .put("helperActive", p.getBoolean("helper_active", false))
+                .put("emulator", isEmulator())
+                .put("devSnapshotHas", devSnapshotHas(ctx))
+                .put("devSnapshot", new JSONObject()
+                        .put("dev", devTarget(ctx, 0))
+                        .put("adb", devTarget(ctx, 1))
+                        .put("adbWifi", devTarget(ctx, 2)))
+                .put("devAtTarget", devAtTarget(ctx))
                 .put("freezeClean", freezeClean(ctx))
                 .put("vpnActive", PrivilegeManager.vpnActive(ctx));
     }

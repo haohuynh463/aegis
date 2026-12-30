@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""UI-Icon offline regression (KHÔNG chạm điện thoại/relay).
+"""UI-Device offline regression (KHÔNG chạm điện thoại/relay).
 
-Đỏ cho tới khi UI-Panel/coordinator áp patch đề xuất trong báo cáo
-UI-Icon 30/12/2026 (bounds màn hình thật, agent bubble/smallOp đúng
+Đỏ cho tới khi UI-Emulator/coordinator áp patch đề xuất trong báo cáo
+UI-Device 30/12/2026 (bounds màn hình thật, agent bubble/smallOp đúng
 pha, ngưỡng kéo dp, ACTION_CANCEL snap). Chạy: python3
 test_icon_bubble_offline.py ; exit 0 = đạt, 1 = còn lỗi.
 Chỉ đọc source + evidence-0.9.112, không mạng, không relay.
@@ -51,11 +51,10 @@ check("bounds:icon-tu-locationOnScreen",
       "mainVisualBoundsNow không suy từ params.x/y (lệch 48px khi expanded)")
 
 # Số học evidence (cố định, chứng minh công thức dịch đúng):
-_ev = ROOT / "evidence-0.9.112/status-tap1b.json"
-if not _ev.exists():
+if not (ROOT / "evidence-0.9.112/status-tap1b.json").exists():
     print("SKIP evidence-0.9.112 not in public repo (private device evidence)")
     raise SystemExit(0)
-tap1b = json.loads(_ev.read_text())
+tap1b = json.loads((ROOT / "evidence-0.9.112/status-tap1b.json").read_text())
 conf = json.loads((ROOT / "evidence-0.9.112/status-confirm.json").read_text())
 
 

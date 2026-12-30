@@ -83,6 +83,8 @@ public class ControlService extends Service {
     }
 
     private void startSession() {
+        AppState.token(this);
+        NetworkState.start(this);
         createChannel();
         startForeground(NOTIF_ID, buildNotification());
         if (server == null) server = new HttpServer(this);
@@ -143,6 +145,7 @@ public class ControlService extends Service {
 
     private void stopSession(String reason) {
         AppState.sessionActive = false;
+        NetworkState.stop();
         watchdogRunning = false;
         if (watchdog != null) watchdog.interrupt();
         if (relay != null) relay.stop();

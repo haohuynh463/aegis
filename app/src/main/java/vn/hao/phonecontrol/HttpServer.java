@@ -408,6 +408,8 @@ public class HttpServer {
         switch (route) {
             case "GET /status": case "GET /local/status": case "GET /log":
             case "POST /local/floating": case "POST /local/progress":
+            case "POST /local/confirm-card":
+            case "POST /local/confirm-card/choice":
                 return false;
             case "POST /local/playbook":
                 // trigger/run tự phát sự kiện chi tiết; upsert/delete là
@@ -495,6 +497,12 @@ public class HttpServer {
                         .put("idleSafetyUnlockAt", AppState.idleSafetyUnlockAt);
                 o.put("mode", AppState.mode(ctx));
                 o.put("localAiEnabled", LocalAgent.enabled);
+                o.put("powerButtonLabel", MainActivity.powerButtonLabel);
+                o.put("powerButtonBounds", new org.json.JSONArray()
+                        .put(MainActivity.powerButtonBounds[0])
+                        .put(MainActivity.powerButtonBounds[1])
+                        .put(MainActivity.powerButtonBounds[2])
+                        .put(MainActivity.powerButtonBounds[3]));
                 o.put("architecture", "lead-playbook-local-executor");
                 AppState.audit(ctx, "STATUS", "");
                 return o;
@@ -554,16 +562,36 @@ public class HttpServer {
             }
             case "POST /open-app": {
                 String pkg = json.getString("package");
-                AppState.audit(ctx, "OPEN_APP", pkg);
-                PackageManager pm = ctx.getPackageManager();
-                Intent intent = pm.getLaunchIntentForPackage(pkg);
-                if (intent == null) {
-                    return new JSONObject().put("ok", false).put("_httpStatus", 404)
-                            .put("error", "package_not_found_or_no_launcher");
+                // P0 30/12: icon bắt buộc TRƯỚC mọi phone-op;
+                // Shizuku/Hail đã bỏ, cấm mở/ghép lại.
+                if ("moe.shizuku.privileged.api".equals(pkg)
+                        || "com.aistra.hail".equals(pkg)) {
+                    AppState.audit(ctx, "OPEN_APP_BLOCKED_REMOVED", pkg);
+                    return new JSONObject().put("ok", false)
+                            .put("_httpStatus", 403)
+                            .put("error", "helper_removed_no_shizuku_hail")
+                            .put("package", pkg);
                 }
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(intent);
-                return new JSONObject().put("ok", true).put("package", pkg);
+                long opToken = FloatingButton.phoneOpBegin(
+                        "Đang mở ứng dụng", 60000);
+                try {
+                    FloatingButton.eventIfIdle(ctx, "helper_on",
+                            "Đang mở ứng dụng", pkg, "");
+                    AppState.audit(ctx, "OPEN_APP", pkg);
+                    PackageManager pm = ctx.getPackageManager();
+                    Intent intent = pm.getLaunchIntentForPackage(pkg);
+                    if (intent == null) {
+                        return new JSONObject().put("ok", false)
+                                .put("_httpStatus", 404)
+                                .put("error", "package_not_found_or_no_launcher");
+                    }
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(intent);
+                    return new JSONObject().put("ok", true)
+                            .put("package", pkg);
+                } finally {
+                    FloatingButton.phoneOpFinished(opToken);
+                }
             }
             case "POST /idle": {
                 boolean on = json.optBoolean("on", true);
@@ -610,6 +638,7 @@ public class HttpServer {
                 st.put("bankMode", BankMode.status(ctx));
                 st.put("privileges", PrivilegeManager.status(ctx));
                 st.put("bootstrap", BootstrapManager.status(ctx));
+                st.put("confirmCards", ConfirmCardQueue.statusJson(ctx));
                 st.put("executor", new JSONObject().put("planEndpoint","POST /local/plan")
                     .put("batchPreplan",true).put("uiTreeCacheHits",ControlAccessibilityService.cacheHits)
                     .put("uiTreeCacheMisses",ControlAccessibilityService.cacheMisses)
@@ -695,6 +724,13 @@ public class HttpServer {
                             .put("progressRejected", true);
                 } else out.put("ok", true);
                 return out;
+            }
+            case "POST /local/confirm-card": {
+                return ConfirmCardQueue.enqueue(ctx, json);
+            }
+            case "POST /local/confirm-card/choice": {
+                return ConfirmCardQueue.choose(ctx,
+                        json.optString("id", ""), json.optString("choice", ""));
             }
             case "POST /local/download-models": {
                 return ModelDownloader.start(ctx);
@@ -853,14 +889,31 @@ public class HttpServer {
         switch (type) {
             case "open_app": {
                 String pkg = st.getString("package");
-                Intent intent = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
-                if (intent == null) {
+                if ("moe.shizuku.privileged.api".equals(pkg)
+                        || "com.aistra.hail".equals(pkg)) {
                     return new JSONObject().put("ok", false)
-                            .put("error", "package_not_found_or_no_launcher").put("package", pkg);
+                            .put("error", "helper_removed_no_shizuku_hail")
+                            .put("package", pkg);
                 }
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(intent);
-                return new JSONObject().put("ok", true).put("package", pkg);
+                long opToken = FloatingButton.phoneOpBegin(
+                        "Đang mở ứng dụng", 60000);
+                try {
+                    FloatingButton.eventIfIdle(ctx, "helper_on",
+                            "Đang mở ứng dụng", pkg, "");
+                    Intent intent = ctx.getPackageManager()
+                            .getLaunchIntentForPackage(pkg);
+                    if (intent == null) {
+                        return new JSONObject().put("ok", false)
+                                .put("error", "package_not_found_or_no_launcher")
+                                .put("package", pkg);
+                    }
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(intent);
+                    return new JSONObject().put("ok", true)
+                            .put("package", pkg);
+                } finally {
+                    FloatingButton.phoneOpFinished(opToken);
+                }
             }
             case "wait": {
                 long ms = Math.max(0, Math.min(st.optLong("ms", 0), 30000));

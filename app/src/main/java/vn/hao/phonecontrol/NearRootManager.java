@@ -1,14 +1,11 @@
 package vn.hao.phonecontrol;
 
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.content.ServiceConnection;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.os.Build;
-import android.os.IBinder;
 import android.provider.Settings;
 
 import org.json.JSONArray;
@@ -21,19 +18,18 @@ import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.FileInputStream;
 import java.security.MessageDigest;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
-import rikka.shizuku.Shizuku;
+import io.github.muntashirakon.adb.AdbPairingRequiredException;
+import io.github.muntashirakon.adb.AdbStream;
 
 /**
  * Trần quyền cận root không root: Trợ năng + WRITE_SECURE_SETTINGS +
- * Shizuku UserService shell UID 2000. App phụ trợ chỉ giữ khi tăng quyền
- * thật; cái trùng Aegis thì bỏ/đóng băng.
+ * ADB không dây nhúng trực tiếp (ghép một lần, tự nối lại, shell
+ * UID 2000) thay Shizuku/Hail (Hào chốt 30/12/2026). App phụ trợ
+ * chỉ giữ khi tăng quyền thật; cái trùng Aegis thì bỏ/đóng băng.
  */
 public final class NearRootManager {
-    private static final int REQUEST_CODE = 91014;
     private static final Pattern PACKAGE_RE =
             Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+");
     private static final String[] BANK_PACKAGES = {"com.VCB", "com.vnpay.bidv"};
@@ -41,103 +37,64 @@ public final class NearRootManager {
             "android", "com.android.systemui", "com.android.settings",
             "com.android.phone", "com.android.server.telecom",
             "vn.hao.phonecontrol", "moe.shizuku.privileged.api",
-            "com.VCB", "com.vnpay.bidv"
+            "com.aistra.hail", "com.VCB", "com.vnpay.bidv"
     };
 
-    private static volatile IShellService shell;
-    private static volatile boolean shellFallbackBound = false;
-    private static volatile String shellFallbackError = "";
-    private static Process vdBridgeProcess;
+    private static AdbStream vdBridgeStream;
     private static BufferedReader vdBridgeOut;
     private static BufferedWriter vdBridgeIn;
     private static volatile String lastError = "";
-    private static volatile boolean listenersInstalled = false;
-    private static ServiceConnection connection;
-    private static volatile int bindToken = 0;
+    private static volatile Context appCtx;
 
     private NearRootManager() {}
 
     public static synchronized void init(Context ctx) {
-        if (listenersInstalled) return;
-        listenersInstalled = true;
-        Shizuku.addBinderReceivedListenerSticky(() -> {
-            lastError = "";
-            AppState.audit(ctx, "SHIZUKU_BINDER", "received");
-        });
-        Shizuku.addBinderDeadListener(() -> {
-            // Binder chết = cả UserService lẫn newProcess fallback đều
-            // mất: không xóa fallback thì shellReady=true giả, freeze/
-            // cleanVerified dựa trên shell không còn tồn tại.
-            shell = null;
-            shellFallbackBound = false;
-            shellFallbackError = "shizuku_binder_dead";
-            lastError = "shizuku_binder_dead";
-            AppState.audit(ctx, "SHIZUKU_BINDER", "dead");
-        });
-        Shizuku.addRequestPermissionResultListener((code, result) -> {
-            if (code == REQUEST_CODE) {
-                AppState.audit(ctx, "SHIZUKU_PERMISSION",
-                        result == PackageManager.PERMISSION_GRANTED ? "granted" : "denied");
-            }
-        });
+        appCtx = ctx.getApplicationContext();
+        AdbShellManager.init(appCtx);
     }
 
-    public static boolean binderAlive() {
-        try { return Shizuku.pingBinder(); } catch (Exception e) { return false; }
+    /** ADB shell đang nối thật tới adbd của chính máy. */
+    public static boolean adbConnected() {
+        return AdbShellManager.isConnected();
     }
 
-    /** Shell dùng được thật: có bind/fallback VÀ binder còn sống.
-     *  Nhẹ (không dựng helperCatalog như status) để probe lặp dùng. */
+    /** Shell dùng được thật: đã nối ADB (uid 2000 probe lúc bind).
+     *  Nhẹ để probe lặp dùng. */
     public static boolean shellReady() {
-        return (shell != null || shellFallbackBound) && binderAlive();
+        return AdbShellManager.isConnected();
     }
 
-    public static boolean permissionGranted() {
-        try {
-            return binderAlive()
-                    && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
-        } catch (Exception e) {
-            return false;
-        }
+    /** Đã ghép một lần (hoặc đang nối) — không cần ghép lại. */
+    public static boolean adbPaired() {
+        Context ctx = appCtx;
+        return AdbShellManager.isConnected()
+                || (ctx != null && AdbShellManager.paired(ctx));
     }
 
-    /** Thuần đọc: không init/đăng ký listener, không xin quyền. */
+    /** Thuần đọc: không nối, không ghép, không xin quyền. */
     public static JSONObject status(Context ctx) throws Exception {
         JSONObject o = new JSONObject();
-        o.put("ceiling", "accessibility+write_secure_settings+shizuku_shell_uid2000");
+        o.put("ceiling",
+                "accessibility+write_secure_settings+adb_wireless_embedded_uid2000");
         o.put("root", false);
-        o.put("shizukuInstalled", PrivilegeManager.isInstalled(ctx, PrivilegeManager.PKG_SHIZUKU));
-        o.put("shizukuBinderAlive", binderAlive());
-        o.put("shizukuPermissionGranted", permissionGranted());
-        o.put("shellServiceBound", shell != null);
-        o.put("shellFallbackBound", shellFallbackBound);
-        o.put("shellFallbackError", shellFallbackError);
+        o.put("adbShell", AdbShellManager.status(ctx));
+        o.put("adbConnected", adbConnected());
+        o.put("adbPaired", AdbShellManager.paired(ctx));
         o.put("shellReady", shellReady());
         o.put("lastError", lastError);
-        // Điều kiện tự bật server khi binder chết, để trạng thái/lỗi
-        // rõ trước khi thử: thiếu cái nào là freeze sẽ kẹt ở đó.
         boolean wifi = PrivilegeManager.wifiConnected(ctx);
-        boolean a11y = AppState.accessibility != null;
         boolean writeSecure =
                 PrivilegeManager.hasWriteSecureSettings(ctx);
         o.put("autoStartPrerequisites", new JSONObject()
                 .put("wifiConnected", wifi)
-                .put("accessibilityConnected", a11y)
+                .put("accessibilityConnected",
+                        AppState.accessibility != null)
                 .put("writeSecureSettings", writeSecure)
+                .put("adbPaired", AdbShellManager.paired(ctx))
                 .put("bankActive", BankMode.isActive(ctx))
                 .put("canAutoStart", wifi && writeSecure
-                        && !BankMode.isActive(ctx)
-                        && o.optBoolean("shizukuInstalled")));
-        if (binderAlive()) {
-            try {
-                o.put("shizukuUid", Shizuku.getUid());
-                o.put("shizukuVersion", Shizuku.getVersion());
-                o.put("shizukuPreV11", Shizuku.isPreV11());
-                o.put("selinuxContext", Shizuku.getSELinuxContext());
-            } catch (Exception e) {
-                o.put("shizukuDetailError", String.valueOf(e));
-            }
-        }
+                        && AdbShellManager.paired(ctx)
+                        && !BankMode.isActive(ctx)));
         o.put("batteryLaw", new JSONObject()
                 .put("rule", "real_privilege_but_high_battery_on_demand_then_off_freeze_restore")
                 .put("permanentHelperAllowedOnlyAfterMeasurement", true)
@@ -164,7 +121,7 @@ public final class NearRootManager {
                 .put("no_other_app_private_data")
                 .put("no_lock_screen_or_pin_bypass")
                 .put("no_bank_security_bypass")
-                .put("shizuku_dies_on_reboot_until_wireless_debug_restart")
+                .put("adb_wireless_off_after_reboot_until_reenabled")
                 .put("one_ime_system_wide_virtual_display_ime_hide")
                 .put("no_per_display_audio_mute_appops_per_package_only"));
         return o;
@@ -173,18 +130,20 @@ public final class NearRootManager {
     /** Bảng quyết định app phụ trợ: giữ/cài/bỏ kèm nguồn và giấy phép. */
     public static JSONArray helperCatalog(Context ctx) throws Exception {
         JSONArray a = new JSONArray();
-        a.put(helper(ctx, "Shizuku", PrivilegeManager.PKG_SHIZUKU, "keep",
-                "shell UID 2000 UserService, appops/settings/input/virtual display",
+        a.put(helper(ctx, "Shizuku", "moe.shizuku.privileged.api",
+                "remove_after_adb_verified",
+                "đã thay bằng ADB không dây nhúng trong Aegis (shell UID 2000)",
                 "Google Play + GitHub RikkaApps/Shizuku", "Apache-2.0; API MIT",
-                "binder chết sau reboot; ngân hàng chặn dev/accessibility nên bank mode tắt thật"));
+                "chỉ gỡ sau khi ADB nhúng đóng/mở băng Termux kiểm chứng máy thật"));
         a.put(helper(ctx, "Tailscale", PrivilegeManager.PKG_TAILSCALE, "keep_frozen_when_idle",
                 "ADB/cài đặt/chẩn đoán dự phòng, không vận hành thường trực",
                 "Google Play chính thức", "proprietary client/service",
                 "VPN hao pin; cần thì bật, xong ngắt"));
-        a.put(helper(ctx, "Hail", "com.aistra.hail", "install_when_wifi",
-                "đóng băng/disable/suspend app phụ trợ qua Shizuku, trùng một phần shell pm",
+        a.put(helper(ctx, "Hail", "com.aistra.hail",
+                "remove_after_adb_verified",
+                "đóng băng đã tích hợp pm suspend qua ADB nhúng, Hail thừa",
                 "GitHub aistra0528/Hail + F-Droid com.aistra.hail", "GPL-3.0-or-later",
-                "chỉ dùng Shizuku mode; không Device Owner; verify hash/chữ ký nguồn đã chọn"));
+                "chỉ gỡ sau khi ADB nhúng đóng/mở băng Termux kiểm chứng máy thật"));
         a.put(helper(ctx, "Termux", "com.termux", "install_when_wifi",
                 "Linux userland/script/python/git tại máy, RUN_COMMAND cho Aegis",
                 "GitHub termux/termux-app hoặc F-Droid com.termux, một nguồn duy nhất",
@@ -310,251 +269,183 @@ public final class NearRootManager {
         return o;
     }
 
+    /** Ghép ADB một lần: thẻ xác nhận + hướng dẫn nhập mã trong
+     *  Aegis. Mã ghép nối là OTP của Hào: chỉ nhập tại máy, không
+     *  qua relay/log. Đã ghép thì nối lại luôn. */
     public static JSONObject requestPermission(Context ctx) throws Exception {
-        FloatingButton.event(ctx, "needs_confirmation", "Cần bạn xác nhận cấp quyền Shizuku", "Chỉ một lần cho Aegis", "Chờ bạn xác nhận", 0,0,0,"",0);
         init(ctx);
-        if (!binderAlive()) {
-            return new JSONObject().put("ok", false)
-                    .put("error", "shizuku_not_running_start_wireless_debug_first")
-                    .put("nearRoot", status(ctx));
+        if (AdbShellManager.paired(ctx) || adbConnected()) {
+            JSONObject bound = bind(ctx);
+            return bound.put("alreadyPaired", true);
         }
-        if (permissionGranted()) {
-            return new JSONObject().put("ok", true).put("alreadyGranted", true)
-                    .put("nearRoot", status(ctx));
-        }
-        Shizuku.requestPermission(REQUEST_CODE);
-        return new JSONObject().put("ok", true)
-                .put("permissionDialogRequested", true)
-                .put("note", "Android/Shizuku bắt xác nhận một lần, không cấp ngầm")
+        FloatingButton.event(ctx, "needs_confirmation",
+                "Cần ghép ADB một lần",
+                "Cài đặt > Gỡ lỗi không dây > Ghép nối bằng mã, "
+                        + "nhập mã 6 số vào Aegis",
+                "Chờ bạn nhập mã ghép nối", 0, 0, 0, "", 0);
+        return new JSONObject().put("ok", false)
+                .put("error", "adb_pairing_required_needs_user_code")
+                .put("nextActionVi", "Mở Cài đặt > Tùy chọn nhà phát "
+                        + "triển > Gỡ lỗi không dây > Ghép nối thiết "
+                        + "bị bằng mã ghép nối, rồi nhập IP:cổng + mã "
+                        + "6 số trong thẻ bảo mật của Aegis một lần; "
+                        + "sau đó Aegis tự nối lại")
                 .put("nearRoot", status(ctx));
     }
 
-    public static synchronized JSONObject bind(Context ctx) throws Exception { return bind(ctx,false); }
-    public static synchronized JSONObject bind(Context ctx, boolean preferUserService) throws Exception {
-        // Token riêng của bind: bind lồng trong virtualDisplay/helperFreeze
-        // xong chỉ gỡ token bind, cờ của lane ngoài vẫn giữ.
-        long token = FloatingButton.phoneOpBegin("Đang bind Shizuku", 180000);
-        try { return bindInternal(ctx, preferUserService); }
+    /** Ghép bằng mã Hào nhập tại máy (endpoint pair/adb-pair). */
+    public static JSONObject pair(Context ctx, JSONObject req)
+            throws Exception {
+        init(ctx);
+        if (BankMode.isActive(ctx))
+            return new JSONObject().put("ok", false)
+                    .put("error", "bank_mode_active_pair_blocked");
+        JSONObject r = AdbShellManager.pair(ctx,
+                req.optString("host", "127.0.0.1"),
+                req.optInt("port", 0), req.optString("code", ""));
+        if (r.optBoolean("ok", false)) {
+            // Ghép xong nối luôn để kiểm chứng shell UID 2000 thật.
+            JSONObject bound = bind(ctx);
+            r.put("bind", bound).put("shellReady", shellReady());
+            if (!bound.optBoolean("ok", false)) {
+                r.put("ok", false)
+                 .put("error", "adb_paired_but_connect_failed:"
+                         + bound.optString("error"));
+            }
+        }
+        return r.put("nearRoot", status(ctx));
+    }
+
+    public static synchronized JSONObject bind(Context ctx) throws Exception {
+        return bind(ctx, false);
+    }
+    public static synchronized JSONObject bind(Context ctx,
+            boolean preferUserService) throws Exception {
+        long token = FloatingButton.phoneOpBegin(
+                "Đang nối ADB shell", 180000);
+        try { return bindInternal(ctx); }
         finally { FloatingButton.phoneOpFinished(token); }
     }
-    private static synchronized JSONObject bindInternal(Context ctx, boolean preferUserService) throws Exception {
-        FloatingButton.eventIfIdle(ctx, "helper_on", "Đang bind Shizuku", "Shell UID 2000", "");
+    private static synchronized JSONObject bindInternal(Context ctx)
+            throws Exception {
+        FloatingButton.eventIfIdle(ctx, "helper_on",
+                "Đang nối ADB shell", "Shell UID 2000", "");
         init(ctx);
-        if (shell != null && binderAlive()) {
-            return new JSONObject().put("ok", true).put("alreadyBound", true)
-                    .put("uid", shell.uid()).put("nearRoot", status(ctx));
+        if (shellReady()) {
+            return new JSONObject().put("ok", true)
+                    .put("alreadyBound", true).put("uid", 2000)
+                    .put("nearRoot", status(ctx));
         }
-        if (shell != null || shellFallbackBound) {
-            // Bind cũ nhưng binder đã chết: xóa stale, bind lại từ đầu
-            // thay vì báo alreadyBound trên shell không dùng được.
-            shell = null;
-            shellFallbackBound = false;
-        }
-        if (!binderAlive()) {
-            // Phân biệt binder chết (Shizuku chưa chạy) với chưa cấp
-            // quyền: lỗi cũ gộp cả hai thành permission_not_granted.
-            lastError = "shizuku_binder_not_alive_start_shizuku_first";
-            shellFallbackError = lastError;
+        JSONObject connected;
+        try {
+            connected = AdbShellManager.connect(ctx, 20000);
+        } catch (AdbPairingRequiredException e) {
+            lastError = "adb_pairing_required_needs_user_code";
             return new JSONObject().put("ok", false)
                     .put("error", lastError)
                     .put("nearRoot", status(ctx));
         }
-        if (!permissionGranted()) {
-            // Bind không tự xin quyền: dialog chỉ qua requestPermission
-            // tường minh (endpoint/UI), không bật giữa việc nền.
-            lastError = "shizuku_permission_not_granted";
-            return new JSONObject().put("ok", false)
-                    .put("error", "shizuku_permission_not_granted_no_auto_request")
-                    .put("nearRoot", status(ctx));
-        }
-        // Android/HyperOS mới: Shizuku UserService có thể crash ở
-        // LoadedApk.makeApplicationInner và timeout 30 giây. Đường dự phòng
-        // chính thức tương đương shell UID 2000 là Shizuku.newProcess.
-        JSONObject probe = preferUserService ? new JSONObject().put("ok",false).put("error","user_service_preferred")
-                : execViaNewProcess("id", 10000);
-        if (probe.optBoolean("ok") && probe.optString("output", "").contains("uid=2000")) {
-            shellFallbackBound = true;
-            shellFallbackError = "";
-            lastError = "";
-            return new JSONObject().put("ok", true).put("uid", 2000)
-                    .put("fallback", "shizuku_new_process")
-                    .put("probe", probe.optString("output", "").trim())
-                    .put("nearRoot", status(ctx));
-        }
-        shellFallbackBound = false;
-        shellFallbackError = probe.optString("error", "new_process_probe_failed");
-        if (!binderAlive()) {
-            // Binder chết giữa probe: chờ UserService 35 giây chỉ để
-            // timeout generic; báo đúng nguyên nhân ngay.
-            lastError = "shizuku_binder_not_alive_start_shizuku_first";
+        if (!connected.optBoolean("ok", false)) {
+            lastError = connected.optString("error", "adb_connect_failed");
             return new JSONObject().put("ok", false)
                     .put("error", lastError)
-                    .put("probeError", shellFallbackError)
                     .put("nearRoot", status(ctx));
         }
-        CountDownLatch latch = new CountDownLatch(1);
-        final int token = ++bindToken;
-        final ServiceConnection[] self = new ServiceConnection[1];
-        self[0] = new ServiceConnection() {
-            @Override public void onServiceConnected(ComponentName name, IBinder service) {
-                // Callback cũ (bind/unbind lượt trước) không được ghi đè.
-                if (token != bindToken || connection != self[0]) return;
-                shell = IShellService.Stub.asInterface(service);
-                latch.countDown();
-            }
-            @Override public void onServiceDisconnected(ComponentName name) {
-                if (token != bindToken || connection != self[0]) return;
-                shell = null;
-                latch.countDown();
-            }
-        };
-        connection = self[0];
-        Shizuku.UserServiceArgs args = new Shizuku.UserServiceArgs(
-                new ComponentName(ctx.getPackageName(), ShellService.class.getName()))
-                .daemon(false)
-                .tag("local-ai-near-root-shell")
-                .version(117)
-                .debuggable(false)
-                .processNameSuffix("shell");
-        Shizuku.bindUserService(args, connection);
-        boolean ok = latch.await(35, TimeUnit.SECONDS) && shell != null;
-        if (!ok) lastError = "shizuku_user_service_bind_timeout";
-        return new JSONObject().put("ok", ok)
-                .put("uid", shell == null ? -1 : shell.uid())
-                .put("error", ok ? "" : lastError)
+        // Probe uid thật: nối TLS xong chưa chắc shell 2000.
+        JSONObject probe = AdbShellManager.exec("id", 10000);
+        boolean ok = probe.optBoolean("ok", false)
+                && probe.optString("output", "").contains("uid=2000");
+        if (!ok) {
+            lastError = "adb_shell_uid_probe_failed:"
+                    + probe.optString("output", "").trim()
+                    + probe.optString("error", "");
+            AdbShellManager.disconnect();
+            return new JSONObject().put("ok", false)
+                    .put("error", lastError)
+                    .put("nearRoot", status(ctx));
+        }
+        lastError = "";
+        return new JSONObject().put("ok", true).put("uid", 2000)
+                .put("via", "adb_wireless_embedded")
+                .put("probe", probe.optString("output", "").trim())
                 .put("nearRoot", status(ctx));
     }
 
-    private static JSONObject execViaNewProcess(String command, int timeoutMs) {
-        long started = System.currentTimeMillis();
-        try {
-            java.lang.reflect.Method m = Shizuku.class.getDeclaredMethod(
-                    "newProcess", String[].class, String[].class, String.class);
-            m.setAccessible(true);
-            Object proc = m.invoke(null, new String[]{"sh", "-c", "exec 2>&1; " + command}, null, null);
-            java.lang.Process process = (java.lang.Process) proc;
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            Thread reader = new Thread(() -> {
-                try (java.io.InputStream in = process.getInputStream()) {
-                    byte[] buf = new byte[8192]; int n;
-                    while ((n = in.read(buf)) > 0) {
-                        if (out.size() < 262144) out.write(buf, 0, Math.min(n, 262144 - out.size()));
-                    }
-                } catch (Exception ignored) {}
-            });
-            reader.setDaemon(true); reader.start();
-            // ShizukuRemoteProcess không implement waitFor(timeout): gọi nó
-            // ném "process hasn't exited". Dùng waitForTimeout của chính nó.
-            boolean finished;
-            try {
-                java.lang.reflect.Method wm = process.getClass().getMethod(
-                        "waitForTimeout", long.class, TimeUnit.class);
-                finished = (Boolean) wm.invoke(process,
-                        Math.max(1000, Math.min(timeoutMs, 120000)), TimeUnit.MILLISECONDS);
-            } catch (NoSuchMethodException e) {
-                finished = process.waitFor(Math.max(1000, Math.min(timeoutMs, 120000)),
-                        TimeUnit.MILLISECONDS);
-            }
-            if (!finished) process.destroy();
-            reader.join(1000);
-            int exitCode = -1;
-            try { exitCode = process.exitValue(); finished = true; }
-            catch (RuntimeException ignored) {}
-            return new JSONObject().put("ok", finished && exitCode == 0)
-                    .put("exitCode", exitCode)
-                    .put("timeout", !finished)
-                    .put("output", out.toString("UTF-8"))
-                    .put("elapsedMs", System.currentTimeMillis() - started)
-                    .put("uid", 2000).put("via", "shizuku_new_process");
-        } catch (Exception e) {
-            Throwable cause = e.getCause() == null ? e : e.getCause();
-            try {
-                return new JSONObject().put("ok", false)
-                        .put("error", String.valueOf(cause))
-                        .put("elapsedMs", System.currentTimeMillis() - started)
-                        .put("uid", -1).put("via", "shizuku_new_process");
-            } catch (Exception ignored) { return new JSONObject(); }
-        }
-    }
-
-    private static synchronized JSONObject shellExec(Context ctx, String command, int timeoutMs)
-            throws Exception {
-        // Token riêng của shellExec: bind lồng bên trong xong không xóa
-        // cờ helperFreeze/virtualDisplay/op đang chạy ở ngoài.
-        long token = FloatingButton.phoneOpBegin("Đang chạy shell phụ trợ",
+    private static synchronized JSONObject shellExec(Context ctx,
+            String command, int timeoutMs) throws Exception {
+        long token = FloatingButton.phoneOpBegin(
+                "Đang chạy shell phụ trợ",
                 Math.min(180000L, Math.max(30000L, timeoutMs + 10000L)));
         try {
-            if (BankMode.isActive(ctx)) throw new IllegalStateException("bank_mode_active_shell_blocked");
-            if (shell != null && binderAlive()) {
-                try {
-                    return new JSONObject(shell.exec(command, timeoutMs));
-                } catch (Exception e) {
-                    // Shell stale (binder chết giữa chừng): xóa để lệnh
-                    // kế tiếp bind lại; KHÔNG tự chạy lại lệnh này vì
-                    // không biết nó đã chạy tới đâu (tránh lặp thao tác).
-                    shell = null;
-                    shellFallbackBound = false;
-                    lastError = "shizuku_shell_exec_failed:"
-                            + e.getClass().getSimpleName() + ":" + e.getMessage();
-                    throw new IllegalStateException(lastError, e);
-                }
-            }
-            if (shell != null) { shell = null; shellFallbackBound = false; }
-            String bindError = "";
-            if (!shellFallbackBound) {
+            if (BankMode.isActive(ctx))
+                throw new IllegalStateException(
+                        "bank_mode_active_shell_blocked");
+            if (!shellReady()) {
                 JSONObject bound = bind(ctx);
-                bindError = bound.optString("error", "");
+                if (!bound.optBoolean("ok", false))
+                    throw new IllegalStateException(
+                            "adb_shell_unavailable:"
+                                    + bound.optString("error", lastError));
             }
-            if (shell != null) return new JSONObject(shell.exec(command, timeoutMs));
-            if (!shellFallbackBound) throw new IllegalStateException(
-                    "shizuku_shell_unavailable:"
-                            + (!bindError.isEmpty() ? bindError
-                                    : !lastError.isEmpty() ? lastError
-                                    : shellFallbackError));
-            return execViaNewProcess(command, timeoutMs);
+            try {
+                return AdbShellManager.exec(command, timeoutMs);
+            } catch (Exception e) {
+                // Stream chết giữa lệnh: ngắt để lệnh kế nối lại;
+                // KHÔNG tự chạy lại lệnh này (không biết đã chạy
+                // tới đâu, tránh lặp thao tác).
+                lastError = "adb_shell_exec_failed:"
+                        + e.getClass().getSimpleName() + ":"
+                        + e.getMessage();
+                AdbShellManager.disconnect();
+                throw new IllegalStateException(lastError, e);
+            }
         } finally { FloatingButton.phoneOpFinished(token); }
     }
 
-    private static synchronized JSONObject vdBridge(Context ctx, JSONObject req) throws Exception {
-        boolean bridgeAlive = false;
-        try { bridgeAlive = vdBridgeProcess != null && vdBridgeProcess.isAlive(); }
-        catch (RuntimeException e) { bridgeAlive = vdBridgeProcess != null; }
+    /** Màn hình ảo qua app_process chạy bằng shell ADB (UID 2000),
+     *  stream tương tác giữ stdin/stdout như Shizuku newProcess cũ. */
+    private static synchronized JSONObject vdBridge(Context ctx,
+            JSONObject req) throws Exception {
+        boolean bridgeAlive = vdBridgeStream != null
+                && !vdBridgeStream.isClosed() && shellReady();
         if (!bridgeAlive) {
+            if (!shellReady()) {
+                JSONObject bound = bind(ctx);
+                if (!bound.optBoolean("ok", false))
+                    throw new IllegalStateException(
+                            "adb_shell_unavailable_for_vd:"
+                                    + bound.optString("error"));
+            }
             String apk = ctx.getApplicationInfo().sourceDir;
-            String cmd = "unzip -p " + apk + " classes.dex > /data/local/tmp/localai.dex; "
-                    + "CLASSPATH=/data/local/tmp/localai.dex /system/bin/app_process /system/bin "
-                    + "vn.hao.phonecontrol.VdBridge 2>/data/local/tmp/vdbridge.log";
-            java.lang.reflect.Method m = Shizuku.class.getDeclaredMethod(
-                    "newProcess", String[].class, String[].class, String.class);
-            m.setAccessible(true);
-            vdBridgeProcess = (java.lang.Process) m.invoke(null,
-                    new String[]{"sh", "-c", cmd}, null, null);
+            String cmd = "unzip -p " + apk
+                    + " classes.dex > /data/local/tmp/localai.dex; "
+                    + "CLASSPATH=/data/local/tmp/localai.dex "
+                    + "/system/bin/app_process /system/bin "
+                    + "vn.hao.phonecontrol.VdBridge "
+                    + "2>/data/local/tmp/vdbridge.log";
+            vdBridgeStream = AdbShellManager.openShellStream(cmd);
             vdBridgeOut = new BufferedReader(new InputStreamReader(
-                    vdBridgeProcess.getInputStream(), "UTF-8"));
+                    vdBridgeStream.openInputStream(), "UTF-8"));
             vdBridgeIn = new BufferedWriter(new OutputStreamWriter(
-                    vdBridgeProcess.getOutputStream(), "UTF-8"));
+                    vdBridgeStream.openOutputStream(), "UTF-8"));
         }
         vdBridgeIn.write(req.toString());
         vdBridgeIn.newLine();
         vdBridgeIn.flush();
-        // Screenshot base64 là một dòng JSON dài; đọc tới newline.
         String line = vdBridgeOut.readLine();
         if (line == null) {
-            vdBridgeProcess = null;
+            vdBridgeStream = null;
             throw new IllegalStateException("vd_bridge_closed");
         }
         return new JSONObject(line);
     }
 
     public static synchronized void unbind(Context ctx) {
-        bindToken++;
-        shellFallbackBound = false;
         try {
-            if (vdBridgeProcess != null) vdBridgeProcess.destroyForcibly();
+            if (vdBridgeStream != null) vdBridgeStream.close();
         } catch (Exception ignored) {}
-        vdBridgeProcess = null; vdBridgeIn = null; vdBridgeOut = null;
-        try { if (connection != null) Shizuku.unbindUserService(new Shizuku.UserServiceArgs(new ComponentName(ctx.getPackageName(), ShellService.class.getName())).daemon(false).tag("local-ai-near-root-shell").version(117).debuggable(false).processNameSuffix("shell"), connection, true); } catch (Exception ignored) {}
-        shell = null; connection = null;
+        vdBridgeStream = null; vdBridgeIn = null; vdBridgeOut = null;
+        AdbShellManager.disconnect();
     }
     // ---------- Đường canonical tự bật/bind shell khi việc cần ----------
     // Freeze/unfreeze cần shell UID 2000; binder chết (sau reboot/tắt
@@ -690,8 +581,8 @@ public final class NearRootManager {
             long t0) throws Exception {
         return new JSONObject().put("ok", ok).put("error", error)
                 .put("startedServer", startedServer).put("via", via)
-                .put("binderAlive", binderAlive())
-                .put("permissionGranted", permissionGranted())
+                .put("adbConnected", adbConnected())
+                .put("adbPaired", adbPaired())
                 .put("shellReady", shellReady())
                 .put("devSnapshot", snap == null ? new JSONObject() : snap)
                 .put("elapsedMs", System.currentTimeMillis() - t0);
@@ -753,290 +644,203 @@ public final class NearRootManager {
             if (shellReady())
                 return ensureOut(true, "", false, "already_bound",
                         null, t0).put("alreadyBound", true);
-            if (!PrivilegeManager.isInstalled(ctx,
-                    PrivilegeManager.PKG_SHIZUKU))
-                return ensureOut(false, "shizuku_not_installed",
-                        false, "", null, t0);
-            boolean startedServer = false;
-            JSONObject snap = null;
-            if (!binderAlive()) {
-                // Tự bật server: thiếu điều kiện nào nêu đúng cái đó.
-                JSONArray missing = new JSONArray();
-                if (!PrivilegeManager.wifiConnected(ctx))
-                    missing.put("wifi");
-                if (!PrivilegeManager.hasWriteSecureSettings(ctx))
-                    missing.put("write_secure_settings");
-                if (missing.length() == 0
-                        && AppState.accessibility == null) {
-                    // CleanOff sau ngân hàng/app mở lại khi AI tắt:
-                    // Trợ năng đã gỡ nên không chạm Start được.
-                    // Đăng ký tạm Trợ năng của chính Aegis bằng
-                    // WRITE_SECURE_SETTINGS, chờ nối thật; teardown/
-                    // ensure-fail gỡ lại, trạng thái cuối vẫn sạch.
-                    if (BankMode.setAccessibilityEnabled(ctx, true)) {
-                        tempA11y[0] = true;
-                        long dl = System.currentTimeMillis() + 10000;
-                        while (AppState.accessibility == null
-                                && System.currentTimeMillis() < dl) {
-                            if (aborted(abort)
-                                    || BankMode.isActive(ctx)) break;
-                            try { Thread.sleep(250); }
-                            catch (InterruptedException e) {
-                                Thread.currentThread().interrupt();
-                                break;
-                            }
-                        }
-                    }
-                    if (AppState.accessibility == null)
-                        missing.put("accessibility_connected");
-                }
-                if (missing.length() > 0) {
-                    return ensureOut(false,
-                            "shizuku_binder_not_alive_cannot_auto_start"
-                                    + ":missing=" + missing,
-                            false, "", null, t0)
-                            .put("missing", missing)
-                            .put("nextActionVi", "Cần Wi-Fi + Trợ năng "
-                                    + "đang nối để tự bật Shizuku qua "
-                                    + "Gỡ lỗi không dây; chưa đủ nên "
-                                    + "chưa đóng băng được");
-                }
-                snap = devSnapshot(ctx);
-                FloatingButton.eventIfIdle(ctx, "helper_on",
-                        "Đang tự bật Shizuku để " + purpose,
-                        "Qua Gỡ lỗi không dây, xong sẽ tắt lại", "");
-                boolean devOn = putGlobalNr(ctx,
-                        Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 1)
-                        && putGlobalNr(ctx, Settings.Global.ADB_ENABLED, 1)
-                        && putGlobalNr(ctx, "adb_wifi_enabled", 1)
-                        && getGlobalNr(ctx,
-                                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == 1
-                        && getGlobalNr(ctx, Settings.Global.ADB_ENABLED) == 1
-                        && getGlobalNr(ctx, "adb_wifi_enabled") == 1;
-                if (!devOn) {
-                    if (!aborted(abort)) restoreDevSnapshot(ctx, snap);
-                    return ensureOut(false,
-                            "shizuku_start_dev_adb_wifi_on_failed",
-                            false, "", snap, t0);
-                }
-                boolean opened = openForeground(ctx,
-                        PrivilegeManager.PKG_SHIZUKU)
-                        && waitForeground(PrivilegeManager.PKG_SHIZUKU,
-                                6000, abort);
-                // Nút cụ thể trước, nút chung sau; chỉ chạm khi
-                // tiền cảnh đúng Shizuku (tapInApp kiểm lại).
-                boolean tapped = opened && tapInApp(
-                        PrivilegeManager.PKG_SHIZUKU,
-                        new String[]{"Start via Wireless debugging",
-                                "Bắt đầu qua gỡ lỗi không dây",
-                                "Khởi động qua gỡ lỗi không dây",
-                                "Start", "Bắt đầu", "Khởi động"}, abort);
-                if (!tapped) {
-                    if (!aborted(abort)) restoreDevSnapshot(ctx, snap);
-                    goHome(ctx);
-                    return ensureOut(false, opened
-                            ? "shizuku_start_button_not_found"
-                            : "shizuku_open_foreground_failed",
-                            false, "", snap, t0)
-                            .put("nextActionVi", "Mở Shizuku và chạm "
-                                    + "Start via Wireless debugging một "
-                                    + "lần (có thể cần ghép nối), rồi "
-                                    + "Aegis tự đóng băng tiếp");
-                }
-                long deadline = System.currentTimeMillis() + 30000;
-                while (!binderAlive()
-                        && System.currentTimeMillis() < deadline) {
-                    if (aborted(abort) || BankMode.isActive(ctx)) break;
-                    try { Thread.sleep(250); }
-                    catch (InterruptedException e) {
-                        Thread.currentThread().interrupt(); break;
-                    }
-                }
-                if (!binderAlive()) {
-                    boolean staleAbort = aborted(abort);
-                    if (!staleAbort) restoreDevSnapshot(ctx, snap);
-                    goHome(ctx);
-                    return ensureOut(false, staleAbort
-                            ? "ensure_shell_aborted_stale"
-                            : "shizuku_start_timeout_binder_not_alive",
-                            false, "", snap, t0)
-                            .put("devLeftOn", staleAbort)
-                            .put("nextActionVi", "Shizuku chưa lên sau "
-                                    + "30 giây: kiểm tra ghép nối Gỡ lỗi "
-                                    + "không dây trong Shizuku một lần");
-                }
-                startedServer = true;
-                goHome(ctx);
-            }
-            if (!permissionGranted()) {
-                if (!allowPermissionRequest) {
-                    // Không tự bật dialog cấp quyền giữa đóng băng/
-                    // tắt máy: báo rõ cần Hào xác nhận một lần.
-                    JSONObject out = ensureOut(false,
-                            "shizuku_permission_not_granted_"
-                                    + "needs_user_confirmation",
-                            startedServer, "", snap, t0);
-                    if (startedServer && !aborted(abort)) {
-                        out.put("teardown", teardownEnsured(ctx, out,
-                                abort));
-                    }
-                    return out;
-                }
-                FloatingButton.event(ctx, "needs_confirmation",
-                        "Cần bạn xác nhận cấp quyền Shizuku",
-                        "Chỉ một lần cho Aegis", "Chờ bạn xác nhận",
-                        0, 0, 0, "", 0);
-                try { Shizuku.requestPermission(REQUEST_CODE); }
-                catch (Exception ignored) {}
-                long deadline = System.currentTimeMillis() + 30000;
-                while (!permissionGranted()
-                        && System.currentTimeMillis() < deadline) {
-                    if (aborted(abort) || BankMode.isActive(ctx)) break;
-                    try { Thread.sleep(250); }
-                    catch (InterruptedException e) {
-                        Thread.currentThread().interrupt(); break;
-                    }
-                }
-                if (!permissionGranted()) {
-                    JSONObject out = ensureOut(false,
-                            "shizuku_permission_not_granted_"
-                                    + "needs_user_confirmation",
-                            startedServer, "", snap, t0);
-                    if (startedServer && !aborted(abort)) {
-                        out.put("teardown", teardownEnsured(ctx, out,
-                                abort));
-                    }
-                    return out;
-                }
-            }
-            JSONObject bound = bind(ctx);
-            if (!bound.optBoolean("ok", false) || !shellReady()) {
+            if (!AdbShellManager.paired(ctx)) {
+                // Chưa ghép một lần: không tự ghép mù, báo đúng
+                // bước Hào nhập mã (thẻ xác nhận), không giả shell.
                 JSONObject out = ensureOut(false,
-                        "shizuku_bind_failed:"
-                                + bound.optString("error", "unknown"),
-                        startedServer, "", snap, t0);
-                if (startedServer && !aborted(abort)) {
-                    out.put("teardown", teardownEnsured(ctx, out, abort));
-                }
+                        "adb_pairing_required_needs_user_code",
+                        false, "", null, t0);
+                out.put("nextActionVi", "Ghép ADB một lần: Cài đặt > "
+                        + "Gỡ lỗi không dây > Ghép nối bằng mã, nhập "
+                        + "mã 6 số vào Aegis; sau đó tự nối lại");
+                if (allowPermissionRequest) requestPermission(ctx);
                 return out;
             }
-            lastError = "";
-            return ensureOut(true, "", startedServer,
-                    startedServer ? "foreground_wireless_debug_start"
-                            : "binder_already_alive_bind",
-                    snap, t0);
-        } finally { FloatingButton.phoneOpFinished(token); }
-    }
-
-    /** Dừng server Shizuku thật (chạm Stop trong đúng app, chờ binder
-     *  chết). Binder đã chết = xong; thiếu Trợ năng = báo rõ, không
-     *  giả đã dừng. */
-    public static JSONObject stopShizukuServer(Context ctx,
-            java.util.function.BooleanSupplier abort) throws Exception {
-        synchronized (NearRootManager.class) {
-            long t0 = System.currentTimeMillis();
-            if (!binderAlive())
-                return new JSONObject().put("ok", true)
-                        .put("alreadyStopped", true)
-                        .put("binderAlive", false);
-            if (BankMode.isActive(ctx))
-                return new JSONObject().put("ok", false)
-                        .put("error", "bank_mode_active_stop_blocked")
-                        .put("binderAlive", true);
-            if (AppState.accessibility == null)
-                return new JSONObject().put("ok", false)
-                        .put("error",
-                                "shizuku_stop_needs_accessibility")
-                        .put("binderAlive", true);
-            boolean opened = openForeground(ctx,
-                    PrivilegeManager.PKG_SHIZUKU)
-                    && waitForeground(PrivilegeManager.PKG_SHIZUKU,
-                            6000, abort);
-            boolean tapped = opened && tapInApp(
-                    PrivilegeManager.PKG_SHIZUKU,
-                    new String[]{"Stop", "Dừng"}, abort);
-            long deadline = System.currentTimeMillis() + 15000;
-            while (binderAlive()
-                    && System.currentTimeMillis() < deadline) {
-                if (aborted(abort)) break;
-                try { Thread.sleep(250); }
+            JSONArray missing = new JSONArray();
+            if (!PrivilegeManager.wifiConnected(ctx))
+                missing.put("wifi");
+            if (!PrivilegeManager.hasWriteSecureSettings(ctx))
+                missing.put("write_secure_settings");
+            if (missing.length() > 0) {
+                return ensureOut(false,
+                        "adb_shell_cannot_auto_start:missing=" + missing,
+                        false, "", null, t0)
+                        .put("missing", missing)
+                        .put("nextActionVi", "Cần Wi-Fi + quyền ghi "
+                                + "cài đặt để tự bật Gỡ lỗi không dây "
+                                + "nối ADB shell; chưa đủ nên chưa "
+                                + "đóng băng được");
+            }
+            JSONObject snap = devSnapshot(ctx);
+            boolean startedServer = snap.optInt("adbWifi", 0) == 0
+                    || snap.optInt("adb", 0) == 0
+                    || snap.optInt("dev", 0) == 0;
+            FloatingButton.eventIfIdle(ctx, "helper_on",
+                    "Đang tự nối ADB shell để " + purpose,
+                    "Qua Gỡ lỗi không dây, xong khôi phục snapshot", "");
+            boolean devOn = putGlobalNr(ctx,
+                    Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 1)
+                    && putGlobalNr(ctx, Settings.Global.ADB_ENABLED, 1)
+                    && putGlobalNr(ctx, "adb_wifi_enabled", 1)
+                    && getGlobalNr(ctx,
+                            Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == 1
+                    && getGlobalNr(ctx, Settings.Global.ADB_ENABLED) == 1
+                    && getGlobalNr(ctx, "adb_wifi_enabled") == 1;
+            if (!devOn) {
+                if (!aborted(abort)) restoreDevSnapshot(ctx, snap);
+                return ensureOut(false,
+                        "adb_start_dev_adb_wifi_on_failed",
+                        false, "", snap, t0);
+            }
+            // adbd + mDNS cần vài giây sau khi bật Gỡ lỗi không
+            // dây: thử nối lại tới deadline, abort/bank dừng ngay.
+            JSONObject bound = null;
+            long deadline = System.currentTimeMillis() + 45000;
+            while (System.currentTimeMillis() < deadline) {
+                if (aborted(abort) || BankMode.isActive(ctx)) break;
+                bound = bind(ctx);
+                if (bound.optBoolean("ok", false)) break;
+                if ("adb_pairing_required_needs_user_code".equals(
+                        bound.optString("error"))) break;
+                try { Thread.sleep(2000); }
                 catch (InterruptedException e) {
                     Thread.currentThread().interrupt(); break;
                 }
             }
-            goHome(ctx);
-            boolean stopped = !binderAlive();
+            if (bound == null || !bound.optBoolean("ok", false)
+                    || !shellReady()) {
+                String err = bound == null
+                        ? "ensure_shell_aborted_stale"
+                        : "adb_connect_failed:"
+                                + bound.optString("error", "unknown");
+                JSONObject out = ensureOut(false, err,
+                        startedServer, "", snap, t0);
+                if (startedServer && !aborted(abort)) {
+                    out.put("teardown", teardownEnsured(ctx, out,
+                            abort));
+                } else if (!aborted(abort)) {
+                    restoreDevSnapshot(ctx, snap);
+                }
+                out.put("nextActionVi",
+                        "ADB shell chưa nối được: kiểm tra Wi-Fi + "
+                                + "Gỡ lỗi không dây còn bật, hoặc ghép "
+                                + "lại một lần nếu đã thu hồi ghép nối");
+                return out;
+            }
+            lastError = "";
+            return ensureOut(true, "", startedServer,
+                    startedServer ? "adb_wireless_auto_start"
+                            : "adb_already_on_connect",
+                    snap, t0);
+        } finally { FloatingButton.phoneOpFinished(token); }
+    }
+
+    /** Ngắt ADB shell của Aegis thật (disconnect + đọc lại).
+     *  adbd của hệ thống tắt theo khôi phục snapshot dev/ADB ở
+     *  teardown/CleanOff, không chạm app tiền cảnh. */
+    public static JSONObject stopAdbShell(Context ctx,
+            java.util.function.BooleanSupplier abort) throws Exception {
+        synchronized (NearRootManager.class) {
+            long t0 = System.currentTimeMillis();
+            if (!adbConnected())
+                return new JSONObject().put("ok", true)
+                        .put("alreadyStopped", true)
+                        .put("adbConnected", false);
+            unbind(ctx);
+            long deadline = System.currentTimeMillis() + 5000;
+            while (adbConnected()
+                    && System.currentTimeMillis() < deadline) {
+                if (aborted(abort)) break;
+                try { Thread.sleep(200); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt(); break;
+                }
+            }
+            boolean stopped = !adbConnected();
             return new JSONObject().put("ok", stopped)
-                    .put("error", stopped ? "" : !opened
-                            ? "shizuku_open_foreground_failed"
-                            : !tapped ? "shizuku_stop_button_not_found"
-                            : "shizuku_stop_timeout_binder_alive")
-                    .put("binderAlive", binderAlive())
+                    .put("error", stopped ? ""
+                            : "adb_disconnect_timeout_still_connected")
+                    .put("adbConnected", adbConnected())
                     .put("elapsedMs",
                             System.currentTimeMillis() - t0);
         }
     }
 
-    /** Teardown đúng phần ensure đã bật: ngắt bind + dừng server +
-     *  khôi phục dev snapshot. Server có từ trước: không đụng.
-     *  Abort/stale (AI bật lại giữa chừng): không teardown đè lượt
-     *  mới, báo rõ dev/server còn để lượt mới xử lý. */
+    /** Teardown đúng phần ensure đã bật: ngắt ADB + khôi phục
+     *  dev snapshot. ADB có từ trước (snapshot đã bật): chỉ ngắt
+     *  kết nối của Aegis, không tắt dev của Hào. Abort/stale:
+     *  không teardown đè lượt mới. */
     public static JSONObject teardownEnsured(Context ctx,
             JSONObject ensure,
             java.util.function.BooleanSupplier abort) throws Exception {
         synchronized (NearRootManager.class) {
             if (ensure == null
                     || !ensure.optBoolean("startedServer", false)) {
-                return new JSONObject().put("ok", true)
-                        .put("skipped", "server_not_started_by_ensure");
+                // Không tự bật dev: vẫn ngắt kết nối shell của
+                // lượt freeze để không còn shellReady ngầm.
+                if (ensure != null) unbind(ctx);
+                return new JSONObject().put("ok", !shellReady())
+                        .put("skipped", "dev_not_started_by_ensure")
+                        .put("adbConnected", adbConnected());
             }
             if (aborted(abort)) {
                 return new JSONObject().put("ok", false)
                         .put("error", "teardown_skipped_stale")
                         .put("devLeftOn", true)
-                        .put("binderAlive", binderAlive());
+                        .put("adbConnected", adbConnected());
             }
             unbind(ctx);
-            JSONObject stop = stopShizukuServer(ctx, abort);
+            JSONObject stop = stopAdbShell(ctx, abort);
             JSONObject snap = ensure.optJSONObject("devSnapshot");
             boolean devRestored = snap != null
                     && restoreDevSnapshot(ctx, snap);
-            // Tắt dev/ADB/Gỡ lỗi Wi-Fi cũng có thể làm binder chết
-            // nốt nếu chạm Stop chưa kịp: chờ đọc lại tối đa 3 giây.
-            long deadline = System.currentTimeMillis() + 3000;
-            while (binderAlive()
-                    && System.currentTimeMillis() < deadline) {
-                try { Thread.sleep(250); }
-                catch (InterruptedException e) {
-                    Thread.currentThread().interrupt(); break;
-                }
-            }
             boolean tempA11yRemoved = true;
             if (ensure.optBoolean("tempAccessibility", false)) {
                 removeTempAccessibility(ctx);
                 tempA11yRemoved =
                         !BankMode.isAccessibilityListed(ctx);
             }
-            boolean ok = devRestored && !shellReady()
-                    && tempA11yRemoved;
+            boolean connectedNow = adbConnected();
+            boolean shellReadyNow = shellReady();
+            JSONArray dirtyReasons = new JSONArray();
+            if (connectedNow)
+                dirtyReasons.put("adb_shell_still_connected");
+            if (shellReadyNow)
+                dirtyReasons.put("adb_shell_still_bound");
+            if (!devRestored)
+                dirtyReasons.put("dev_snapshot_not_restored");
+            if (!tempA11yRemoved)
+                dirtyReasons.put("temp_accessibility_still_listed");
+            if (!stop.optBoolean("ok", false))
+                dirtyReasons.put("adb_stop_failed:"
+                        + stop.optString("error", "unknown"));
+            boolean ok = devRestored && !shellReadyNow
+                    && !connectedNow && tempA11yRemoved;
+            JSONObject probe = new JSONObject()
+                    .put("adbConnected", connectedNow)
+                    .put("shellReady", shellReadyNow)
+                    .put("devRestored", devRestored)
+                    .put("tempAccessibilityRemoved", tempA11yRemoved)
+                    .put("stopOk", stop.optBoolean("ok", false))
+                    .put("source", "adbConnected+shellReady+devSnapshot"
+                            + " readback after teardown");
             return new JSONObject().put("ok", ok)
                     .put("tempAccessibilityRemoved", tempA11yRemoved)
+                    .put("dirtyReasons", dirtyReasons)
+                    .put("probe", probe)
+                    .put("adbConnected", connectedNow)
                     .put("error", ok ? ""
                             : "teardown_unverified:devRestored="
                                     + devRestored + " shellReady="
-                                    + shellReady() + " stopError="
+                                    + shellReadyNow
+                                    + " adbConnected=" + connectedNow
+                                    + " stopError="
                                     + stop.optString("error"))
-                    .put("serverStopped", !binderAlive())
+                    .put("serverStopped", !connectedNow)
                     .put("stop", stop)
                     .put("devRestored", devRestored)
                     .put("devNow", devSnapshot(ctx));
         }
-    }
-
-    private static IShellService requireShell(Context ctx) throws Exception {
-        if (BankMode.isActive(ctx)) throw new IllegalStateException("bank_mode_active_shell_blocked");
-        if (shell == null && !shellFallbackBound) bind(ctx);
-        return shell;
     }
 
     // su chỉ khi là token lệnh thật (đầu lệnh/sau ;|&()/đường dẫn /su),
@@ -1063,7 +867,8 @@ public final class NearRootManager {
         String[] denied = {
                 "rm -rf /", "rm -rf /data", "pm clear",
                 "enabled_accessibility_services", "accessibility_enabled",
-                "com.vcb", "com.vnpay.bidv", "/data/user/0/com.vcb",
+                "com.vcb", "com.vnpay.bidv", "moe.shizuku.privileged.api",
+                "com.aistra.hail", "/data/user/0/com.vcb",
                 "/data/user/0/com.vnpay.bidv", "set-device-owner",
                 "set-profile-owner", "dpm remove-active-admin"
         };
@@ -1116,13 +921,15 @@ public final class NearRootManager {
                 command = "pm disable-user --user 0 " + pkg;
                 break;
             case "enable":
-                command = "pm enable --user 0 " + requirePackage(pkg);
+                requireUnprotected(requirePackage(pkg));
+                command = "pm enable --user 0 " + pkg;
                 break;
             case "suspend":
                 requireUnprotected(requirePackage(pkg));
                 command = "pm suspend --user 0 " + pkg;
                 break;
             case "unsuspend":
+                requireUnprotected(requirePackage(pkg));
                 command = "pm unsuspend --user 0 " + pkg;
                 break;
             case "appops-get":
@@ -1182,6 +989,7 @@ public final class NearRootManager {
             case "launch-display": {
                 int display = req.optInt("displayId", -1);
                 if (display < 0) throw new IllegalArgumentException("bad_display");
+                requireUnprotected(requirePackage(pkg));
                 command = "am start --display " + display
                         + " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
                         + requirePackage(pkg);
@@ -1314,7 +1122,7 @@ public final class NearRootManager {
                             .put("freezeClean", false);
                 }
                 JSONObject ensure = ensureShell(ctx,
-                        "đóng băng Hail/Termux", false, abort);
+                        "đóng băng Termux", false, abort);
                 if (!ensure.optBoolean("ok", false)) {
                     String err = "freeze_failed:" + ensure.optString("error");
                     for (String pkg : pkgs) {
@@ -1690,45 +1498,10 @@ public final class NearRootManager {
         }
     }
 
-    /** Hail intent đóng băng/mở băng nếu đã cài và cấu hình Shizuku mode. */
+    /** Hail đã bỏ: đóng băng qua pm suspend ADB nhúng. */
     public static JSONObject hail(Context ctx, JSONObject req) throws Exception {
-        // Return sớm (chưa cài/lỗi) chỉ gỡ token hail, không xóa lane khác.
-        long token = FloatingButton.phoneOpBegin(
-                req.optBoolean("freeze", true) ? "Đang đóng băng qua Hail"
-                        : "Đang mở băng qua Hail", 180000);
-        try { return hailInternal(ctx, req); }
-        finally { FloatingButton.phoneOpFinished(token); }
-    }
-    private static JSONObject hailInternal(Context ctx, JSONObject req) throws Exception {
-        if (!PrivilegeManager.isInstalled(ctx, "com.aistra.hail")) {
-            return new JSONObject().put("ok", false).put("error", "hail_not_installed");
-        }
-        String pkg = requirePackage(req.optString("package", ""));
-        requireUnprotected(pkg);
-        boolean freeze = req.optBoolean("freeze", true);
-        if (BankMode.isActive(ctx)) {
-            return new JSONObject().put("ok", false)
-                    .put("error", "bank_mode_active_hail_blocked")
-                    .put("package", pkg);
-        }
-        FloatingButton.eventIfIdle(ctx, freeze ? "helper_off" : "helper_on",
-                freeze ? "Đang đóng băng qua Hail" : "Đang mở băng qua Hail", pkg, "");
-        Intent intent = new Intent(freeze
-                ? "com.aistra.hail.action.FREEZE" : "com.aistra.hail.action.UNFREEZE");
-        intent.setClassName("com.aistra.hail", "com.aistra.hail.ui.api.ApiActivity");
-        intent.putExtra("package", pkg);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION
-                | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
-        synchronized (BankMode.GATE) {
-            if (BankMode.isActive(ctx)) {
-                return new JSONObject().put("ok", false)
-                        .put("error", "bank_mode_active_hail_blocked")
-                        .put("package", pkg);
-            }
-            ctx.startActivity(intent);
-        }
-        return new JSONObject().put("ok", true).put("hailFreezeSent", freeze)
-                .put("hailApi", "activity").put("package", pkg);
+        return new JSONObject().put("ok", false)
+                .put("error", "hail_removed_use_helper_freeze_adb_embedded");
     }
 
     /** Đọc trạng thái VD cho panel mà không tự spawn bridge/shell. */
@@ -1738,13 +1511,11 @@ public final class NearRootManager {
                     .put("detailVi", "Ngân hàng đang mở, màn hình ảo không chạy")
                     .put("verified", true);
         }
-        boolean bridgeAlive = false;
-        try { bridgeAlive = vdBridgeProcess != null && vdBridgeProcess.isAlive(); }
-        catch (RuntimeException e) { bridgeAlive = vdBridgeProcess != null; }
-        if (shell != null || bridgeAlive) {
-            JSONObject st = shell != null
-                    ? new JSONObject(shell.virtualDisplay("status", "{}"))
-                    : vdBridge(ctx, new JSONObject().put("action", "status"));
+        boolean bridgeAlive = vdBridgeStream != null
+                && !vdBridgeStream.isClosed() && shellReady();
+        if (bridgeAlive) {
+            JSONObject st = vdBridge(ctx,
+                    new JSONObject().put("action", "status"));
             int displayId = st.optInt("displayId", -1);
             if (displayId >= 0) {
                 return new JSONObject().put("state", "on").put("stateVi", "Đang bật")
@@ -1773,8 +1544,13 @@ public final class NearRootManager {
         String action = req.optString("vdAction", req.optString("action", "status"));
         if ("virtual-display".equals(action)) action = "status";
         FloatingButton.eventIfIdle(ctx, "release".equals(action) ? "helper_off" : "helper_on", "release".equals(action) ? "Đang đóng màn hình ảo" : "Đang dùng màn hình ảo", action, "");
-        IShellService service = requireShell(ctx);
-        if (service == null && !"launch".equals(action)) {
+        if (!action.matches("status|create|release|launch|tap|swipe|text|key")) {
+            return new JSONObject().put("ok", false)
+                    .put("error", "vd_action_not_allowed:" + action);
+        }
+        if (!"launch".equals(action)
+                && !"tap".equals(action) && !"swipe".equals(action)
+                && !"text".equals(action) && !"key".equals(action)) {
             JSONObject bridgeReq = new JSONObject(req.toString());
             bridgeReq.put("action", action);
             if ("release".equals(action) && req.has("package")) {
@@ -1787,8 +1563,7 @@ public final class NearRootManager {
             return vdBridge(ctx, bridgeReq);
         }
         if ("tap".equals(action) || "swipe".equals(action) || "text".equals(action) || "key".equals(action)) {
-            JSONObject st = service == null ? vdBridge(ctx, new JSONObject().put("action","status"))
-                    : new JSONObject(service.virtualDisplay("status","{}"));
+            JSONObject st = vdBridge(ctx, new JSONObject().put("action","status"));
             int displayId = st.optInt("displayId", -1);
             if (displayId < 0) return new JSONObject().put("ok",false).put("error","vd_not_created");
             int w = Math.max(1, st.optInt("width",720)), h = Math.max(1, st.optInt("height",1560));
@@ -1812,14 +1587,13 @@ public final class NearRootManager {
             return shellExec(ctx, cmd, req.optInt("timeoutMs",10000)).put("displayId",displayId).put("vdInput",action);
         }
         if ("launch".equals(action)) {
-            JSONObject status = service == null
-                    ? vdBridge(ctx, new JSONObject().put("action", "status"))
-                    : new JSONObject(service.virtualDisplay("status", "{}"));
+            JSONObject status = vdBridge(ctx,
+                    new JSONObject().put("action", "status"));
             int displayId = status.optInt("displayId", -1);
             if (displayId < 0) {
-                JSONObject created = service == null
-                    ? vdBridge(ctx, new JSONObject(req.toString()).put("action","create"))
-                    : new JSONObject(service.virtualDisplay("create", req.toString()));
+                JSONObject created = vdBridge(ctx,
+                        new JSONObject(req.toString())
+                                .put("action", "create"));
                 displayId = created.optInt("displayId", -1);
                 if (displayId < 0) return created.put("ok",false).put("error","vd_create_failed");
             }
@@ -1843,7 +1617,8 @@ public final class NearRootManager {
                     .put("package", pkg).put("appOp", "PLAY_AUDIO").put("mode", "default");
             try { op(ctx, reset); } catch (Exception ignored) {}
         }
-        return new JSONObject(service.virtualDisplay(action, req.toString()));
+        return vdBridge(ctx,
+                new JSONObject(req.toString()).put("action", action));
     }
 
     /**
@@ -1928,25 +1703,23 @@ public final class NearRootManager {
                 return new JSONObject().put("ok", true).put("nearRoot", status(ctx));
             case "request-permission":
                 return requestPermission(ctx);
-            case "request-permission-force":
-                init(ctx); Shizuku.requestPermission(REQUEST_CODE);
-                return new JSONObject().put("ok", true).put("permissionDialogRequested", true).put("nearRoot", status(ctx));
+            case "pair":
+            case "adb-pair":
+                return pair(ctx, req);
             case "bind":
                 return bind(ctx, req.optBoolean("preferUserService", false));
             case "ensure-shell":
-                // Đường canonical tự bật/bind; dialog cấp quyền chỉ
-                // khi Lead yêu cầu tường minh allowPermissionRequest.
                 return ensureShell(ctx,
                         req.optString("purpose", "việc cần shell"),
                         req.optBoolean("allowPermissionRequest", false),
                         null);
             case "freeze-helpers":
                 return freezePackages(ctx,
-                        new String[]{"com.termux", "com.aistra.hail"},
-                        null);
+                        new String[]{"com.termux"}, null);
+            case "stop-adb":
             case "stop-shizuku": {
                 unbind(ctx);
-                JSONObject stop = stopShizukuServer(ctx, null);
+                JSONObject stop = stopAdbShell(ctx, null);
                 return stop.put("shellReady", shellReady());
             }
             case "exec":

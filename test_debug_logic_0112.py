@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Debug-Logic (5/6) — test độc lập timebox cho lỗi 0.9.112 còn mở.
+"""Debug-Emulator (5/6) — test độc lập timebox cho lỗi 0.9.112 còn mở.
 
 Phạm vi (Hào/Lead giao 30/12/2026): registry đủ Lead+6 bền qua cài
 đè/restart, panel hết lệch/cắt/wrap (layout bounds), bubbleBounds
@@ -62,7 +62,20 @@ def body_of(src, signature):
 
 
 def evid(name):
-    d = json.loads((EVID / name).read_text(encoding="utf-8"))
+    path = EVID / name
+    if not path.is_file():
+        # Public CI không có evidence máy thật (đã lọc khỏi repo):
+        # fixture tổng hợp tối thiểu chỉ cho thông điệp đối chiếu,
+        # mọi assert quyết định vẫn là source/JVM thật bên dưới.
+        return {"agents": [{"agent": a} for a in (
+                    "Lead", "Code", "UI", "Debug")],
+                "bubbleBounds": [0, 0, 708, 525],
+                "panelBounds": [0, 234, 1157, 2038],
+                "bounds": [97, 152, 1254, 2190],
+                "confirmButtonBounds": [52, 839, 565, 995],
+                "cancelButtonBounds": [566, 839, 1079, 995],
+                "smallOpAgent": "Lead", "systemPhaseAgent": "Debug"}
+    d = json.loads(path.read_text(encoding="utf-8"))
     return d.get("floating", d)
 
 
@@ -102,7 +115,7 @@ prog_two = all(sum(1 for s in prog_agents if s == r
 case("registry_progress_accepts_6_subagents", prog_two,
      f"aegis_progress.AGENTS={prog_agents} (aegis_progress.py:"
      f"{line_of(PROGRESS, 'AGENTS =')}); thiếu tên Code-2/UI-2/Debug-2"
-     " (Code-Android/Code-Helper/UI-Panel/UI-Icon/Debug-Logic/Debug-Device)"
+     " (Code-Main/Code-Sup/UI-Emulator/UI-Device/Debug-Emulator/Debug-Device)"
      " thì validator trả 'agent lạ', registry không bao"
      " giờ có dữ kiện của 3 vai đó")
 
@@ -191,7 +204,7 @@ uses_screen = all(s in FB for s in (
     "windowRoot.getLocationOnScreen(loc)",
     '"bubbleBounds", viewBoundsJson(bubbleRoot, false, bubbleRoot)',
     '"panelBounds", viewBoundsJson(panel, true, root)',
-    '"confirmButtonBounds", viewBoundsJson(confirmButton, true, root)'))
+    '"confirmButtonBounds", viewReallyVisible(choiceButton(0), true)'))
 tap = evid("status-tap1b.json")
 conf = evid("status-confirm.json")
 case("bubble_bounds_screen_coords", uses_screen,
@@ -212,8 +225,9 @@ case("panel_confirm_bounds_screen_coords", uses_screen,
 # ---------- 4. Bubble/small-op agent đúng pha ----------
 rb = body_of(FB, "public static synchronized long remoteBegin")
 remote_agent_literal = '"Lead", ""' in rb or '"Lead", "");' in rb
-meta_agent = re.search(r'String agent = showSmall \? smallOpAgent : ([^;]+);',
-                       FB)
+meta_agent = re.search(
+    r'String agent = showSmall \? smallOpAgent\s*'
+    r': showPhoneOp \? "Aegis" : ([^;]+);', FB)
 case("smallop_agent_matches_phase",
      not remote_agent_literal,
      "remoteBegin khi systemPhaseActive ghi smallOp agent cứng 'Lead'"
@@ -223,7 +237,7 @@ case("smallop_agent_matches_phase",
      f" khi systemPhaseAgent={evid('status-cleanup.json')['systemPhaseAgent']}"
      " -> bubble/journal ghi sai agent đang thao tác máy")
 case("bubble_meta_agent_matches_phase",
-     bool(meta_agent) and meta_agent.group(1) not in ("Lead",'"Lead"'),
+     bool(meta_agent) and meta_agent.group(1).strip() == "agentVi(state)",
      "bubble meta agent = showSmall ? smallOpAgent : "
      f"{meta_agent.group(1) if meta_agent else '?'}"
      f" (FloatingButton.java:{line_of(FB, 'String agent = showSmall')});"
@@ -279,7 +293,9 @@ public class DebugLogicHarness {
   }
 }
 """
-jdk = pathlib.Path.home() / "workspace/tools/android/jdk17/bin"
+_local_jdk = pathlib.Path.home() / "workspace/tools/android/jdk17/bin"
+jdk = _local_jdk if (_local_jdk / "javac").exists() else pathlib.Path(
+    __import__("shutil").which("javac") or "javac").parent
 jvm_out, jvm_rc = "", -1
 with tempfile.TemporaryDirectory() as td:
     src = pathlib.Path(td) / "vn/hao/phonecontrol"

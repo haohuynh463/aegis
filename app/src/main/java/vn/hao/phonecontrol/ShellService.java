@@ -21,10 +21,11 @@ import java.nio.ByteBuffer;
 import java.util.concurrent.TimeUnit;
 
 /**
- * UserService chạy trong tiến trình shell UID 2000 qua Shizuku.
- * Không root: mọi quyền bị giới hạn bởi quyền của shell/SELinux.
+ * Logic shell/VD chạy trong tiến trình app_process UID 2000 qua
+ * ADB nhúng (VdBridge). Không root, giới hạn quyền shell/SELinux.
+ * Shizuku UserService/AIDL đã bỏ 0.9.116.
  */
-public final class ShellService extends IShellService.Stub {
+public final class ShellService {
     private final Context context;
     private VirtualDisplay virtualDisplay;
     private ImageReader imageReader;
@@ -39,12 +40,10 @@ public final class ShellService extends IShellService.Stub {
         this.context = context;
     }
 
-    @Override
     public int uid() {
         return Process.myUid();
     }
 
-    @Override
     public String exec(String command, int timeoutMs) {
         long started = System.currentTimeMillis();
         try {
@@ -86,7 +85,6 @@ public final class ShellService extends IShellService.Stub {
         }
     }
 
-    @Override
     public synchronized String virtualDisplay(String action, String json) {
         try {
             JSONObject req = new JSONObject(json == null || json.isEmpty() ? "{}" : json);
@@ -224,7 +222,6 @@ public final class ShellService extends IShellService.Stub {
         return new JSONObject().put("ok", true).put("active", false).toString();
     }
 
-    @Override
     public void destroy() {
         try { vdRelease(); } catch (Exception ignored) {}
         System.exit(0);

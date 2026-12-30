@@ -17,7 +17,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).parent
 SRC = ROOT / "app/src/main/java/vn/hao/phonecontrol"
 
-ITEMS = ["termux", "hail", "virtual_display", "vlm", "shizuku_bind",
+ITEMS = ["termux", "adb_pair", "virtual_display", "vlm", "adb_shell",
          "tailscale_vpn", "adb_wifi", "accessibility", "helper_session",
          "overlay", "relay", "llm", "wifi", "rotation", "battery_temp"]
 
@@ -67,9 +67,13 @@ def target_result(item, before, after):
     if not after or not after.get("readable"):
         return "unknown"
     state = after["state"]
-    if item in ("termux", "hail"):
+    if item == "termux":
         return "ok" if state in ("frozen", "not_installed") else "error"
-    if item in ("virtual_display", "vlm", "shizuku_bind", "adb_wifi",
+    if item == "adb_pair":
+        # Ghép một lần giữ nguyên khi tắt (không thu hồi ghép nối):
+        # before on/off phải giữ đúng, đổi trạng thái là error.
+        return "ok" if before and state == before["state"] else "error"
+    if item in ("virtual_display", "vlm", "adb_shell", "adb_wifi",
                 "accessibility", "helper_session", "overlay", "relay", "llm"):
         return "ok" if state == "off" else "error"
     if item == "tailscale_vpn":
@@ -88,9 +92,9 @@ def target_result(item, before, after):
 
 def clean_before():
     return [
-        probe("termux", "on"), probe("hail", "frozen"),
+        probe("termux", "on"), probe("adb_pair", "on"),
         probe("virtual_display", "off"), probe("vlm", "off"),
-        probe("shizuku_bind", "on"),
+        probe("adb_shell", "on"),
         probe("tailscale_vpn", "on", aegisTurnedOn=True),
         probe("adb_wifi", "on"), probe("accessibility", "on"),
         probe("helper_session", "on"), probe("overlay", "on"),
@@ -103,8 +107,8 @@ def clean_before():
 
 
 def clean_after(before):
-    states = {"termux": "frozen", "hail": "frozen", "virtual_display": "off",
-              "vlm": "off", "shizuku_bind": "off", "tailscale_vpn": "off",
+    states = {"termux": "frozen", "adb_pair": "on", "virtual_display": "off",
+              "vlm": "off", "adb_shell": "off", "tailscale_vpn": "off",
               "adb_wifi": "off", "accessibility": "off",
               "helper_session": "off", "overlay": "off", "relay": "off",
               "llm": "off", "wifi": "on", "rotation": "locked",
@@ -229,8 +233,9 @@ def main():
     priv = src("PrivilegeManager.java")
     assert "HELPER_END_BANK_GUARD" in priv
     near = src("NearRootManager.java")
-    assert "shizuku_permission_not_granted_no_auto_request" in near
-    assert "bindToken" in near
+    assert "adb_pairing_required_needs_user_code" in near
+    assert "hail_removed_use_helper_freeze_adb_embedded" in near
+    assert "adb_shell_unavailable:" in near and '"uid=2000"' in near
     vlm = src("LocalModel.java")
     assert "vlmInFlight" in vlm and "vlm_busy" in vlm
     clean = src("CleanOffState.java")
@@ -251,7 +256,7 @@ def main():
     assert "effectiveImePx" in fb and "availH - fixedH" in fb
     assert "actionH" not in fb.split("adjustExpandedForKeyboard")[1].split("private static void expand")[0]
     assert "confirmScroll" in fb
-    assert 'label = "Chờ nhu cầu · chưa mở"' in main
+    assert 'label = "Chờ nhu cầu"' in main
     assert "receiptShownSeq" in main and "verdictProblem" in main
     assert "entryColors.add(journalStateColor" in fb and "agentViForState" in fb
     assert "Math.max(0, screenWidth(c) - dp(c, 16))" in fb
@@ -262,9 +267,9 @@ def main():
     passed.append("static source guards (phoneOp/bank/bind/VLM/CleanOff/UI)")
     passed.append("0.9.108 UI guards (confirm/phoneOp/bubble/helper/AFK/receipt/journal)")
     # UI FAIL 0.9.108 -> 0.9.109 guards (5 lỗi chặn).
-    assert near.count("finally { FloatingButton.phoneOpFinished(token); }") == 8  # wrapper + shellExec + ensure/stop Shizuku
+    assert near.count("finally { FloatingButton.phoneOpFinished(token); }") == 7  # bind/shellExec/ensure/helperFreeze/freezePackages/termux/VD (hail đã bỏ, không wrapper)
     for wrapper in ("bindInternal", "helperFreezeInternal", "termuxInternal",
-                    "hailInternal", "virtualDisplayInternal"):
+                    "hail", "virtualDisplayInternal"):
         assert wrapper in near, wrapper
     assert "Relay đã nối lại" in fb and fb.count("phoneOpFinished(token);") >= 2
     assert "Gắn lại lớp phủ Aegis" in fb
@@ -315,7 +320,7 @@ def main():
     finish("shell"); assert set(owners) == {"vd"}
     begin("termux-early", 180); finish("termux-early")  # return sớm
     assert set(owners) == {"vd"}  # không xóa lane khác
-    begin("hail-early", 180); finish("hail-early")
+    begin("adb-pair-early", 180); finish("adb-pair-early")
     assert set(owners) == {"vd"}
     finish("event")  # auto-idle/terminal token không tồn tại: no-op
     assert set(owners) == {"vd"}
@@ -717,8 +722,8 @@ def main():
         def start(self):
             self.gen += 1; self.enabled = True; self.shutting = False
         def run(self, gen, inject_at=None):
-            steps = ["freeze_termux", "freeze_hail", "vd", "vlm",
-                     "shizuku", "vpn", "clean_verified"]
+            steps = ["freeze_termux", "adb_pair", "vd", "vlm",
+                     "adb_shell", "vpn", "clean_verified"]
             for i, step in enumerate(steps):
                 if inject_at == i:
                     self.start()  # Tắt->Bật nhanh chen đúng trước bước
@@ -896,7 +901,8 @@ def main():
         assert needle in boot, needle
     passed.append("debug P1-10 component generation ensure/release")
 
-    # P1-11 laneShizuku 3 lần / laneRelay 4 lần terminal degraded.
+    # P1-11 laneAdbShell terminal degraded/not_needed + laneRelay
+    # 4 lần terminal degraded (không kẹt starting).
     def lane_terminal(attempts, max_attempts, ok_at=None):
         token = 999; state = "starting"
         for attempt in range(1, max_attempts + 1):
@@ -906,23 +912,24 @@ def main():
             if state == "degraded":
                 token = 0
         return (state, token)
-    assert lane_terminal(3, 3) == ("degraded", 0)
-    assert lane_terminal(4, 4) == ("degraded", 0)
-    assert lane_terminal(3, 3, ok_at=2) == ("ready", 0)
-    assert "Bind Shizuku chưa đạt sau 3 lần thử" in boot
+    assert lane_terminal(1, 1) == ("degraded", 0)   # adb required fail
+    assert lane_terminal(4, 4) == ("degraded", 0)   # relay 4 lần
+    assert lane_terminal(1, 1, ok_at=1) == ("ready", 0)
+    assert "laneAdbShell" in boot
+    assert "Nối ADB shell chưa đạt: " in boot
+    assert 'required ? "degraded" : "not_needed"' in boot
     assert "Relay/phiên chưa nối sau 4 lần thử" in boot
-    assert 'attempt < 3 ? "starting" : "degraded"' in boot
-    passed.append("debug P1-11 shizuku/relay lane terminal degraded")
+    passed.append("debug P1-11 adb_shell/relay lane terminal degraded")
 
     # P1-12 beginHelper alreadyActive: nhu cầu mới mở thật + gia hạn TTL.
     def begin_already(old, req, expires, now, ttl):
         opened = [k for k in req if req[k] and not old.get(k)]
         return opened, max(expires, now + ttl)
     opened, exp = begin_already(
-        {"tailscale": True, "shizuku": False, "adb": True},
-        {"tailscale": True, "shizuku": True, "adb": True},
+        {"tailscale": True, "adb_shell": False, "adb": True},
+        {"tailscale": True, "adb_shell": True, "adb": True},
         expires=100000, now=90000, ttl=60000)
-    assert opened == ["shizuku"] and exp == 150000   # mở mới + gia hạn
+    assert opened == ["adb_shell"] and exp == 150000   # mở mới + gia hạn
     opened, exp = begin_already(
         {"tailscale": True}, {"tailscale": True},
         expires=200000, now=90000, ttl=60000)
@@ -930,7 +937,7 @@ def main():
     already = priv.split("K_HELPER_ACTIVE, false)) {")[1] \
         .split("int prevDev")[0]
     for needle in ("openAdbWifi(ctx, err)", "openHelperApp(ctx, PKG_TAILSCALE",
-                   "ensureShizukuThenUnfreeze(ctx, err)", "K_HELPER_EXPIRES, expires",
+                   "ensureAdbThenUnfreeze(ctx, err)", "K_HELPER_EXPIRES, expires",
                    "startMonitor(ctx)"):
         assert needle in already, needle
     passed.append("debug P1-12 alreadyActive opens new need + TTL")
@@ -945,17 +952,18 @@ def main():
     assert probed_row("off", "off") == "off"
     # VLM cancel xong mà process còn chạy: degraded.
     assert probed_row("on", "off") == "degraded"
-    # Shizuku binderAlive=true nhưng shellReady=false: off thật;
-    # shellReady=true: degraded (binderAlive không quyết định).
+    # ADB đã ghép (adb_pair on) nhưng shellReady/adbConnected=false:
+    # adb_shell off thật; còn nối: degraded (ghép nối không quyết định).
     assert probed_row("off", "off") == "off"
     assert probed_row("on", "off") == "degraded"
     assert probed_row("frozen", "frozen") == "off"
     assert probed_row("unknown", "frozen") == "degraded"
-    assert "binderAlive() ? \"off\" : \"off\"" not in clean
     assert "vdOff" not in clean and "displayId\", -1) < 0" not in clean
-    for probe_id in ('"virtual_display"', '"vlm"', '"shizuku_bind"'):
-        assert "probeRowWait(app, gen," in clean
-    assert clean.count("probeRowWait(app, gen,") >= 4  # freeze/vd/vlm/shizuku
+    for probe_id in ('"virtual_display"', '"vlm"', '"adb_shell"'):
+        assert probe_id in clean
+    assert "adb_shell_disconnect_unverified" in clean
+    assert '"shizuku_bind"' not in clean
+    assert clean.count("probeRowWait(app, gen,") >= 4  # freeze/vd/vlm/adb_shell
     passed.append("debug P1-13 cleanoff probe readback no fake off")
 
     # Một icon chính (Hào bỏ icon phụ): không cửa sổ phụ/bounds cụm,

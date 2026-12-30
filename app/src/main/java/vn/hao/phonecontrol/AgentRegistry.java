@@ -13,7 +13,7 @@ import java.util.List;
  * file v2 cũ còn 9 thẻ (0.9.113: Lead+6 + Debug/Build) tự
  * sạch ngay lần persist đầu sau nâng cấp, cài đè tiếp không
  * hồi sinh. KHÔNG đoán map legacy sang vai mới (Debug cũ
- * không rõ Debug-Logic hay Debug-Device, Code/UI/Build cũng
+ * không rõ Debug-Emulator hay Debug-Device, Code/UI/Build cũng
  * vậy): thẻ canonical chưa có event thật thì Tắt/chưa dữ
  * kiện, không bịa attribution. Event legacy vẫn lái pha
  * chính icon/bubble ở coordinator như cũ, chỉ không có thẻ.

@@ -273,3 +273,49 @@ Lead + Code2 (Android/icon/panel; helper/AI/playbook), UI2 (màn hình chính/b�
 - Registry chỉ Lead+6: prune legacy ở mọi đường vào/ra + canonicalize alias progress, không để Debug/Build sống qua cài đè.
 - Freeze cần ensureShell canonical trước freeze; CleanOff không tắt dev/gỡ Trợ năng trước khi đóng băng xong. HELPER_TAP async sau helper-end có thể bật lại ADB/Gỡ lỗi Wi-Fi: readback sau chờ, không tin snapshot tức thì.
 - Không Wi-Fi thì dừng chạm máy, chuẩn bị một APK gộp + checklist; Robolectric không KVM/dependency thì JVM logic/persist test, ghi giới hạn thật.
+
+## 0.9.115 (30/12/2026)
+- teardownEnsured ok phải gồm !binderAlive khi ensure tự bật server:
+  Stop fail + dev restored + shell unbind vẫn FAIL, kèm dirtyReasons/probe.
+- ShutdownReceipt adb_wifi đọc lỗi/thiếu khóa = unknown/-1, không
+  default 0 thành off giả.
+- Bước con cùng state giữ bubble đủ 1,5s (detailChanged), heartbeat
+  trùng áp ngay, stuck/confirmation/phone-op chen ngay; heartbeat
+  khôi phục icon cả done/idle nhịp 1s; validator done bắt doneDetail
+  (detail không thay); prune legacy registry persist ngay khi pruned>0.
+- Emulator Tier A scripts/emulator-ui.sh trong Actions KVM thay smoke:
+  bật AI thật, overlay/a11y, token adb root, progress done giữ, panel
+  3 tab tap thật theo bounds statusJson, artifact status/dump/screenshot.
+
+## 0.9.115 bổ sung (crash tắt + Tailscale + checklist)
+- Crash khi tắt (0.9.113, chưa logcat thật): CrashGuard ghi aegis-crash.json rồi chuyển handler mặc định (không nuốt); từng bước đường tắt cô lập Throwable + audit STOP_STEP_FAIL, bước còn lại vẫn chạy. Emulator regression tắt->bật->tắt, process sống.
+- Tailscale ownership canonical duy nhất tailscale_owned_by_aegis + snapshot prev lúc Bật: owned chỉ khi nối thật, tắt ngắt + đọc lại tắt mới xóa ownership, prev-on của Hào giữ/khôi phục, dirtyReasons tailscale_still_on_owned_by_aegis/tailscale_prev_on_not_restored, cleanVerified gồm tailscaleTargetReached.
+- Checklist 14 dòng là một phần menu chính, luôn hiện trạng thái thật (reconcileChecklist probe ngoài transition), gọn, lỗi/kẹt đúng dòng, animation stagger/progress; không tự thu, chỉ thu tay.
+
+- Hai icon khi bật: detach removeView lỗi bị nuốt rồi root=null tạo icon thứ hai. Canonical: removeViewImmediate + kiểm isAttached, còn attached giữ orphanRoot, attach mới gỡ mồ côi trước, gỡ không hết thì không tạo icon mới. Bubble 172dp, checklist name padding/singleLine + nhãn ngắn, watchdog stale >15s hiện 'chưa có sự kiện mới' trên bubble.
+- Offline relay: bubble hiện 'mất relay Xs, chờ đồng bộ', sự kiện local vẫn hiện, progressPendingSync đếm khi mất relay và xả khi nối lại, seq chống replay giữ nguyên; dữ liệu di động chỉ khi allow_mobile_data=true (mặc định tắt), chưa cho phép thì chờ Wi-Fi.
+- Owner mảng (khóa giao diện): FloatingButton=icon/bubble/panel/thẻ lựa chọn; ConfirmCardQueue=hàng đợi thẻ bền; Bootstrap/CleanOff=checklist/Tailscale; RelayClient/AppState=offline relay. Một owner mỗi mảng, sửa chồng phải qua regression fault_device + emulator pending.
+- Icon trùng root cause: ensureVisible detach+attach khi a11y owner/type đổi, removeView không hết sinh icon mới. Canonical: root attached thì giữ nguyên (single_icon_keep_attached_root), orphan ẩn hẳn trước attach.
+- Bubble nguyên tử: title/detail/agent/%/giây cùng một event; smallOp không trộn meta pha hệ thống, không "Xong thao tác nhỏ", stale 15s tự xóa.
+- Thẻ pending: actionRow visibility phải gồm card pending; expand khôi phục thẻ sau cài đè; chỉ nút lựa chọn của thẻ, không Hủy yêu cầu thừa.
+- Roster canonical 30/12/2026: Lead + Code-Main (Android/panel/icon), Code-Sup (helper/relay/CleanOff), UI-Emulator (layout máy ảo), UI-Device (UI máy thật), Debug-Emulator (logic/emulator), Debug-Device (máy thật). Alias cũ Code-Android/Code-Helper/UI-Panel/UI-Icon/Debug-Logic tự migration trong canonicalAgentName, registry không mất dữ kiện.
+- Checkpoint tối đa 5 phút: mỗi vai báo bước con/đã xong/đang làm/tiếp/lỗi qua aegis_progress (icon/Nhật ký/Danh sách AI); quá 5 phút không checkpoint Lead ngắt nhịp báo kẹt, không chờ mù.
+- Bỏ Shizuku (Hào chốt 30/12/2026): shell UID2000 qua ADB không dây nhúng Aegis + Trợ năng + Termux; không ghép Shizuku nữa, checklist dòng ADB shell UID 2000, CleanOff tắt dev/ADB.
+
+- Actions PR5 run 52669246300 root cause (30/12/2026): emulator cài
+  Success, mở MainActivity, LocalAgent.init AI tắt + isDirty (dev/ADB
+  bật) -> CleanOff enforce ghi adb_enabled=0 -> adbd chết, device
+  offline, pidof/logcat rỗng; không phải app crash/runner/GPU/API.
+  Canonical: snapshot dev/ADB/wifi lúc Bật, CleanOff khôi phục đúng
+  snapshot (trước Bật tắt = 0/0/0 sạch; Hào/Lead bật sẵn = giữ,
+  BankMode tự tắt vào ngân hàng); emulator không ghi adb_enabled/dev
+  (harness giữ adbd), dirtyReasons *_not_restored khi lệch snapshot.
+- 30/12/2026 INCIDENT checkpoint + cắt cụt file: luồng im >5 phút nhiều lần,
+  bubble stale Bước1/2 0% hơn 30 phút, Danh sách AI sai agent; sửa
+  FloatingButton bằng index StringBuilder không scope xóa 1943 dòng, push
+  PR#5 (635a223) làm Actions javac 424 lỗi. Đã khôi phục từ parent 5824391,
+  áp lại phẫu thuật scope trong method + assert đoạn xóa. Máy ép:
+  scripts/checkpoint_watchdog.py (stale 300s emit stuck+ghi incident,
+  600s exit 2 Lead ngắt nhịp), quy tắc diffstat xóa >200 dòng dừng rà,
+  grep symbol chính + kích thước file trước push. Kế hoạch tốc độ:
+  prompts/speed-optimization.md.

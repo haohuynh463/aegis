@@ -69,10 +69,10 @@ public final class ShutdownReceipt {
     /** Thứ tự tắt/kiểm chứng cố định: đóng băng trước, ngắt bind sau. */
     private static final String[][] ITEMS = {
             {"termux", "Termux (đóng băng)"},
-            {"hail", "Hail (đóng băng)"},
+            {"adb_pair", "Ghép ADB (một lần)"},
             {"virtual_display", "Màn hình ảo"},
             {"vlm", "VLM trong RAM"},
-            {"shizuku_bind", "Bind Shizuku của Aegis"},
+            {"adb_shell", "ADB shell của Aegis"},
             {"tailscale_vpn", "Tailscale / VPN"},
             {"adb_wifi", "Nhà phát triển / ADB / Gỡ lỗi Wi-Fi"},
             {"accessibility", "Trợ năng của Aegis"},
@@ -109,7 +109,7 @@ public final class ShutdownReceipt {
                 .put("readable", readable).put("atMs", System.currentTimeMillis());
     }
 
-    private static JSONObject unknown(String id, String label, String source, Exception e) {
+    private static JSONObject unknown(String id, String label, String source, Throwable e) {
         try {
             return probe(id, label, "unknown",
                     "Không đọc được: " + e.getClass().getSimpleName(), source, false);
@@ -135,7 +135,7 @@ public final class ShutdownReceipt {
             try {
                 return probe(id, label, "not_installed", "Chưa cài", source, true);
             } catch (Exception ignored) { return new JSONObject(); }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return unknown(id, label, source, e);
         }
     }
@@ -147,7 +147,13 @@ public final class ShutdownReceipt {
         try {
             switch (id) {
                 case "termux": return packageProbe(app, id, label, "com.termux");
-                case "hail": return packageProbe(app, id, label, "com.aistra.hail");
+                case "adb_pair": {
+                    boolean paired = AdbShellManager.paired(app);
+                    return probe(id, label, paired ? "on" : "off",
+                            paired ? "Đã ghép ADB một lần (cờ ghép thật)"
+                                    : "Chưa ghép ADB",
+                            "AdbShellManager.paired prefs", true);
+                }
                 case "virtual_display": {
                     DisplayManager dm = (DisplayManager)
                             app.getSystemService(Context.DISPLAY_SERVICE);
@@ -172,38 +178,76 @@ public final class ShutdownReceipt {
                             running ? "Process VLM đang chạy" : "Process VLM không chạy",
                             "LocalModel.vlmRunning process", true);
                 }
-                case "shizuku_bind": {
-                    // Probe nhẹ shellReady/binderAlive (status đầy đủ
+                case "adb_shell": {
+                    // Probe nhẹ shellReady/adbConnected (status đầy đủ
                     // dựng helperCatalog, sequencer gọi mỗi 250ms).
                     boolean bound = NearRootManager.shellReady();
                     return probe(id, label, bound ? "on" : "off",
                             "shellReady=" + bound
-                                    + ", binderAlive=" + NearRootManager.binderAlive()
-                                    + " (server Shizuku không tự tắt, chỉ ngắt bind Aegis)",
+                                    + ", adbConnected=" + NearRootManager.adbConnected()
+                                    + " (ngắt kết nối ADB của Aegis)",
                             "NearRootManager.shellReady", true);
                 }
                 case "tailscale_vpn": {
                     boolean vpn = PrivilegeManager.vpnActive(app);
                     SharedPreferences p = prefs(app);
-                    boolean aegisOn = p.getBoolean("bootstrap_turned_tailscale_on", false)
-                            && !p.getBoolean("bootstrap_prev_vpn", false);
+                    boolean aegisOn = CleanOffState.tailscaleOwned(app);
                     return probe(id, label, vpn ? "on" : "off",
                             (vpn ? "VPN đang nối" : "VPN không nối")
                                     + ", aegisTurnedOn=" + aegisOn,
                             "ConnectivityManager TRANSPORT_VPN", true)
-                            .put("aegisTurnedOn", aegisOn);
+                            .put("aegisTurnedOn", aegisOn)
+                            .put("prevVpn", CleanOffState.tailscalePrevVpn(app))
+                            .put("prevHas", CleanOffState.tailscalePrevHas(app));
                 }
                 case "adb_wifi": {
-                    int dev = Settings.Global.getInt(app.getContentResolver(),
-                            Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0);
-                    int adb = Settings.Global.getInt(app.getContentResolver(),
-                            Settings.Global.ADB_ENABLED, 0);
-                    int wifi = Settings.Global.getInt(app.getContentResolver(),
-                            "adb_wifi_enabled", 0);
+                    // P2 0.9.115: đọc lỗi/thiếu khóa = unknown/-1,
+                    // KHÔNG default 0 thành off giả. getInt không
+                    // default ném SettingNotFoundException khi thiếu.
+                    int dev = -1, adb = -1, wifi = -1;
+                    String readError = "";
+                    try {
+                        dev = Settings.Global.getInt(
+                                app.getContentResolver(),
+                                Settings.Global
+                                        .DEVELOPMENT_SETTINGS_ENABLED);
+                    } catch (Throwable e) {
+                        readError += "dev:" + e.getClass()
+                                .getSimpleName() + ";";
+                    }
+                    try {
+                        adb = Settings.Global.getInt(
+                                app.getContentResolver(),
+                                Settings.Global.ADB_ENABLED);
+                    } catch (Throwable e) {
+                        readError += "adb:" + e.getClass()
+                                .getSimpleName() + ";";
+                    }
+                    try {
+                        wifi = Settings.Global.getInt(
+                                app.getContentResolver(),
+                                "adb_wifi_enabled");
+                    } catch (Throwable e) {
+                        readError += "adb_wifi:" + e.getClass()
+                                .getSimpleName() + ";";
+                    }
+                    if (!readError.isEmpty() || dev < 0 || adb < 0
+                            || wifi < 0) {
+                        return probe(id, label, "unknown",
+                                "dev/adb/adb_wifi=" + dev + "/" + adb
+                                        + "/" + wifi
+                                        + " (-1=không đọc được) "
+                                        + readError,
+                                "Settings.Global no-default", false)
+                                .put("dev", dev).put("adb", adb)
+                                .put("adbWifi", wifi);
+                    }
                     boolean off = dev == 0 && adb == 0 && wifi == 0;
                     return probe(id, label, off ? "off" : "on",
                             "dev/adb/adb_wifi=" + dev + "/" + adb + "/" + wifi,
-                            "Settings.Global", true);
+                            "Settings.Global", true)
+                            .put("dev", dev).put("adb", adb)
+                            .put("adbWifi", wifi);
                 }
                 case "accessibility": {
                     boolean listed = BankMode.isAccessibilityListed(app);
@@ -289,7 +333,7 @@ public final class ShutdownReceipt {
                     return unknown(id, label, "unknown_item",
                             new IllegalArgumentException(id));
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return unknown(id, label, "probe:" + id, e);
         }
     }
@@ -323,12 +367,15 @@ public final class ShutdownReceipt {
         String state = after.optString("state", "unknown");
         switch (id) {
             case "termux":
-            case "hail":
                 return ("frozen".equals(state) || "not_installed".equals(state))
+                        ? "ok" : "error";
+            case "adb_pair":
+                // Ghép ADB một lần giữ nguyên khi tắt, không thu hồi.
+                return ("on".equals(state) || "off".equals(state))
                         ? "ok" : "error";
             case "virtual_display":
             case "vlm":
-            case "shizuku_bind":
+            case "adb_shell":
             case "adb_wifi":
             case "accessibility":
             case "helper_session":
@@ -419,7 +466,7 @@ public final class ShutdownReceipt {
         try {
             String stored = receipt.optString("hash", "");
             return !stored.isEmpty() && stored.equals(contentHash(receipt));
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return false;
         }
     }
@@ -484,7 +531,7 @@ public final class ShutdownReceipt {
                 current = receipt;
                 lastWriteError = "";
                 return true;
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 lastWriteError = e.getClass().getSimpleName() + ": " + e.getMessage();
                 AppState.audit(app, "SHUTDOWN_RECEIPT_WRITE_FAILED", lastWriteError);
                 return false;
@@ -555,7 +602,7 @@ public final class ShutdownReceipt {
                     "aegis-shutdown-receipt");
             t.setDaemon(true);
             t.start();
-        } catch (Exception e) {
+        } catch (Throwable e) {
             shutdownInProgress = false;
             lastWriteError = e.getClass().getSimpleName();
             AppState.audit(app, "SHUTDOWN_RECEIPT_BEGIN_FAILED", lastWriteError);
@@ -617,7 +664,7 @@ public final class ShutdownReceipt {
                             + receipt.optString("result")
                             + " errors=" + errors + " unknowns=" + unknowns
                             + " written=" + written);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             lastWriteError = e.getClass().getSimpleName();
             AppState.audit(app, "SHUTDOWN_RECEIPT_VERIFY_FAILED", lastWriteError);
             try {
@@ -693,7 +740,7 @@ public final class ShutdownReceipt {
                         lastHeartbeatWriteMs = now;
                     }
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 lastWriteError = e.getClass().getSimpleName();
             }
             try {
@@ -738,7 +785,7 @@ public final class ShutdownReceipt {
             android.content.pm.PackageInfo info = app.getPackageManager()
                     .getPackageInfo(app.getPackageName(), 0);
             return new long[]{info.getLongVersionCode(), info.lastUpdateTime};
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return new long[]{-1, 0};
         }
     }
@@ -877,7 +924,7 @@ public final class ShutdownReceipt {
                     "Lần tắt trước đã tắt sạch: biên nhận seq=" + seq
                             + ", hash khớp, đối chiếu lúc bật không có mục nào còn bật",
                     seq, null));
-        } catch (Exception e) {
+        } catch (Throwable e) {
             try {
                 return saveVerdict(app, verdict("unverified_read_failed",
                         "Chưa kiểm chứng được lần tắt trước: không đọc được biên nhận ("
@@ -990,7 +1037,7 @@ public final class ShutdownReceipt {
                         .put("before", new JSONArray()).put("after", new JSONArray());
             }
             return out;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             try {
                 return new JSONObject().put("inProgress", shutdownInProgress)
                         .put("phase", "unknown").put("result", "unknown")

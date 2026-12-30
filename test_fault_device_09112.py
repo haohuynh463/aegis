@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Fault-injection Debug-Device 0.9.112 (logic/static, KHÔNG chạm máy).
 
-Phạm vi đúng chỗ lỗi máy thật trong evidence-0.9.112/REPORT.md:
-freeze Hail/Termux (command_denied:su), Shizuku shell bind fail,
+Phạm vi đúng chỗ lỗi máy thật trong evidence-0.9.112/REPORT.md,
+chuẩn 0.9.116 (Shizuku/Hail đã bỏ, ADB nhúng + hail_removed):
+freeze Termux (command_denied:su), ADB shell bind/probe uid fail,
 cleanVerified không giả, biên nhận hash/thiếu/tắt dở, CleanOff tắt
 hẳn + bật lại, kéo icon (terminal UP/CANCEL/dock/clamp/bubble),
 panel Danh sách AI cập nhật ngay khi emit + registry bền qua cài đè.
@@ -11,7 +12,7 @@ Cách chạy an toàn pha không chạm điện thoại:
     AEGIS_PROGRESS=0 python3 test_fault_device_09112.py
 Thu mọi FAIL trong một lượt (không dừng ca đầu), exit 1 nếu có FAIL.
 Đây là cổng logic trước máy thật: PASS ở đây KHÔNG chứng minh được
-HyperOS overlay/Shizuku/Hail freeze thật/ngân hàng/pin — các mục đó
+HyperOS overlay/ADB nhúng freeze thật/ngân hàng/pin — các mục đó
 chỉ chứng minh bằng kế hoạch máy thật một đầu mối sau khi cổng đạt.
 """
 import os
@@ -96,7 +97,7 @@ def guard_denies(command):
 
 
 internal = []
-for pkg in ("com.aistra.hail", "com.termux"):
+for pkg in ("com.termux",):
     internal += [
         f"am force-stop {pkg}",
         f"pm suspend --user 0 {pkg}",
@@ -109,8 +110,15 @@ templates = ("am force-stop ", "pm suspend --user 0 ",
              "pm unsuspend --user 0 ", "pm enable --user 0 ",
              "pm disable-user --user 0 ")
 bad = {c: guard_denies(c) for c in internal if guard_denies(c)}
-check("1 freeze Hail/Termux: lệnh nội bộ không bị guard tự chặn",
-      all(t in NR for t in templates) and not bad,
+# Hail/Shizuku đã bỏ + protected: lệnh chạm hai package đó phải bị
+# guard chặn, endpoint hail trả hail_removed thay vì freeze Hail.
+removed_cmds = [f"pm suspend --user 0 {pkg}" for pkg in
+                ("com.aistra.hail", "moe.shizuku.privileged.api")]
+check("1 freeze Termux qua ADB nhúng: lệnh nội bộ không bị guard tự "
+      "chặn; Hail/Shizuku bị chặn + hail_removed",
+      all(t in NR for t in templates) and not bad
+      and all(guard_denies(c) for c in removed_cmds)
+      and "hail_removed_use_helper_freeze_adb_embedded" in NR,
       f"bị chặn {bad} (REPORT 0.9.112: freeze_*.failed:"
       "IllegalArgumentException:command_denied:su)")
 
@@ -167,40 +175,54 @@ end = sl(PM, "private static synchronized JSONObject endHelperInternal",
 heavy = sl(CO, "private static void queueHeavy", "public static JSONObject status")
 freeze_apps = sl(PM, "private static void freezeHelperApps",
                  "private static synchronized JSONObject endHelper")
-check("5 thứ tự tắt helper: freeze trước tắt Shizuku/dev (endHelper) "
-      "và trước unbind (CleanOff heavy)",
-      "NearRootManager.helperFreeze(ctx," in freeze_apps
-      and order(end, "freezeHelperApps(ctx, err);\n        // Sau freeze",
-                "PKG_SHIZUKU", "adb_wifi_enabled")
-      and order(heavy, "helperFreeze(app,", "NearRootManager.unbind(app)",
-                "DISCONNECT_VPN"))
+# Canonical 0.9.116: endHelper freeze batch (freezeHelperApps ->
+# freezePackages ensure/teardown ADB nhúng) TRƯỚC unbind/stopAdbShell
+# và restore dev; heavy freeze -> unbind -> tắt dev/a11y -> ngắt VPN.
+check("5 thứ tự tắt helper: freeze Termux trước ngắt ADB/dev "
+      "(endHelper) và trước unbind (CleanOff heavy)",
+      "NearRootManager.freezePackages(ctx," in freeze_apps
+      and 'new String[]{"com.termux"}' in freeze_apps
+      and order(end, "freezeHelperApps(ctx, err);",
+                "NearRootManager.unbind(ctx)",
+                "stopAdbShell(ctx, null)", "adb_wifi_enabled")
+      and order(heavy, "NearRootManager.freezePackages(", "NearRootManager.unbind(app)",
+                "restoreDevTarget(app, err)", "DISCONNECT_VPN"))
 
-# ---------- 6-9. Shizuku shell bind fail ----------
+# ---------- 6-9. ADB nhúng bind/probe fail ----------
 bind = sl(NR, "private static synchronized JSONObject bindInternal",
-          "private static JSONObject execViaNewProcess")
-check("6 bind chưa cấp quyền: lỗi có tên, không tự xin quyền/dialog nền",
-      "shizuku_permission_not_granted_no_auto_request" in bind
-      and "Shizuku.requestPermission" not in bind)
-check("7 bind probe newProcess fail: UserService latch timeout có tên, "
-      "callback cũ bị token chặn",
-      "execViaNewProcess(\"id\"" in bind
-      and "shizuku_user_service_bind_timeout" in bind
-      and "token != bindToken" in bind
-      and "latch.await(35" in bind)
-dead = sl(NR, "addBinderDeadListener", "addRequestPermissionResultListener")
+          "private static synchronized JSONObject shellExec")
+check("6 bind chưa ghép: lỗi adb_pairing_required có tên, không tự "
+      "ghép/dialog nền trong bind",
+      "adb_pairing_required_needs_user_code" in bind
+      and "AdbPairingRequiredException" in bind
+      and "requestPermission(ctx)" not in bind
+      and "Shizuku.requestPermission" not in NR)
+check("7 bind probe uid fail: exec id + uid=2000 mới ready, fail thì "
+      "disconnect + lỗi có tên (không ready giả)",
+      'AdbShellManager.exec("id", 10000)' in bind
+      and '"uid=2000"' in bind
+      and "adb_shell_uid_probe_failed:" in bind
+      and "AdbShellManager.disconnect();" in bind
+      and '"alreadyBound", true' in bind)
+unbind = sl(NR, "public static synchronized void unbind",
+            "// ---------- Đường canonical")
 status_nr = sl(NR, "public static JSONObject status", "public static JSONArray helperCatalog")
-check("8 binder chết: xóa shell+fallback, status shellReady không true giả",
-      "shell = null" in dead and "shellFallbackBound = false" in dead
-      and ('put("shellReady", shellReady())' in status_nr
-           or "binderAlive()" in sl(status_nr, '"shellReady"')),
-      "status shellReady còn là shell!=null||shellFallbackBound "
-      "không kèm binderAlive -> probe biên nhận/endHelper đọc ready giả "
-      "trong cửa sổ listener chưa chạy")
+check("8 ngắt ADB: unbind disconnect thật, status shellReady/"
+      "adbConnected/adbPaired đọc từ AdbShellManager (không true giả)",
+      "AdbShellManager.disconnect();" in unbind
+      and 'put("shellReady", shellReady())' in status_nr
+      and 'put("adbConnected", adbConnected())' in status_nr
+      and "public static boolean shellReady()" in NR
+      and "return AdbShellManager.isConnected();" in NR)
 shell_exec = sl(NR, "private static synchronized JSONObject shellExec",
                 "private static synchronized JSONObject vdBridge")
-check("9 shellExec bind fail: lỗi shizuku_shell_unavailable có nguyên nhân, "
-      "không fallback su",
-      "shizuku_shell_unavailable:" in shell_exec
+check("9 shellExec chưa nối: bind lại, fail lỗi adb_shell_unavailable "
+      "có nguyên nhân; stream chết disconnect, không fallback su/"
+      "không tự chạy lại lệnh",
+      "adb_shell_unavailable:" in shell_exec
+      and "JSONObject bound = bind(ctx);" in shell_exec
+      and "adb_shell_exec_failed:" in shell_exec
+      and "AdbShellManager.disconnect();" in shell_exec
       and not re.search(r'new String\[\]\{"su"|ProcessBuilder\("su"|"su -c', NR))
 
 # ---------- 10-11. cleanVerified không giả ----------
@@ -223,11 +245,18 @@ check("10 cleanVerified mô phỏng: heavy/freeze thaw/dev=1/dev=-1/a11y/"
       and not clean_verified(a11y=True) and not clean_verified(helper=True)
       and not clean_verified(stored=False))
 status_co = sl(CO, "public static JSONObject status")
-check("11 cleanVerified source: status=stored&&!heavy&&!isDirty, "
+# Canonical 0.9.114+: status cleanVerified = stored && !heavy &&
+# dirtyReasons rỗng (dirtyReasons đọc thật thay isDirty boolean).
+check("11 cleanVerified source: status=stored&&!heavy&&dirtyReasons rỗng, "
       "snapshot Bật xóa stored, heavy clean gồm freezeClean+err rỗng, "
       "enforce ok chỉ khi verifiedNow&&!heavyPending",
-      "p.getBoolean(K_CLEAN_VERIFIED, false)\n                && !heavyPending && !isDirty(ctx)"
+      "boolean cleanVerified = p.getBoolean(K_CLEAN_VERIFIED, false)"
       in status_co
+      and "&& !heavyPending && reasons.length() == 0" in status_co
+      and 'reasons.put(devTarget(ctx, 2) == 0 ? "adb_wifi_on"' in CO
+      and "devAtTarget(app)" in heavy
+      and 'reasons.put("adb_shell_still_connected")' in CO
+      and 'reasons.put("shizuku_shell_still_bound")' not in CO
       and ".putBoolean(K_CLEAN_VERIFIED, false)" in sl(
           CO, "public static void snapshotOnStart", "private static int getGlobal")
       and "err.length() == 0" in heavy and "freezeClean(app)" in heavy
@@ -321,13 +350,42 @@ check("16 heavy stale: cancel bump generation cả Bootstrap.start lẫn "
       and "LocalAgent.enabled && !ShutdownReceipt.shutdownInProgress()"
       in CO)
 items = sl(SR, "private static final String[][] ITEMS", "private static final Object LOCK")
-check("20 sequencer biên nhận: freeze termux/hail trước shizuku_bind, "
-      "deadline từng mục + tổng, unknown không thành ok",
-      order(items, '"termux"', '"hail"', '"shizuku_bind"', '"relay"')
+check("20 sequencer biên nhận: freeze termux/adb_pair trước "
+      "adb_shell readback, không còn hail/shizuku_bind, deadline "
+      "từng mục + tổng, unknown không thành ok",
+      order(items, '"termux"', '"adb_pair"', '"adb_shell"', '"relay"')
+      and '"hail"' not in items and '"shizuku_bind"' not in items
       and "ITEM_DEADLINE_MS = 15000" in SR
       and "TOTAL_DEADLINE_MS = 120000" in SR
       and 'if (after == null || !after.optBoolean("readable", false)) '
           'return "unknown";' in SR)
+# 0.9.115 P1 -> 0.9.116: teardown disconnect fail + dev restored
+# vẫn FAIL vì ADB còn nối (adb_shell readback).
+_td = sl(NR, "public static JSONObject teardownEnsured",
+         "private static final Pattern SU_TOKEN")
+def _teardown_ok(dev_restored, shell_ready, adb_connected, temp_removed):
+    return dev_restored and not shell_ready and not adb_connected and temp_removed
+check("28 teardown P1: disconnect fail+dev restored+adb còn nối => "
+      "FAIL, dirtyReasons/probe, ok gồm !connectedNow",
+      not _teardown_ok(True, False, True, True)
+      and _teardown_ok(True, False, False, True)
+      and "boolean ok = devRestored && !shellReadyNow" in _td
+      and "&& !connectedNow && tempA11yRemoved" in _td
+      and '"adb_shell_still_connected"' in _td
+      and '"adb_shell_still_bound"' in _td
+      and '"dirtyReasons"' in _td and '"probe"' in _td
+      and '"serverStopped", !connectedNow' in _td)
+# 0.9.115 P2: adb_wifi đọc lỗi unknown/-1, không default 0 off giả.
+_adb = sl(SR, 'case "adb_wifi":', 'case "accessibility":')
+check("29 biên nhận adb_wifi đọc lỗi => unknown/-1 không off giả",
+      '"unknown"' in _adb and "int dev = -1, adb = -1, wifi = -1" in _adb
+      and '"adb_wifi_enabled", 0' not in _adb
+      and "DEVELOPMENT_SETTINGS_ENABLED, 0" not in _adb
+      and "ADB_ENABLED, 0" not in _adb
+      and ".put(\"adbWifi\", wifi)" in _adb)
+check("30 prune legacy persist ngay khi restore pruned>0",
+      "prunedLegacyAgents = rr.pruned" in FB
+      and "migratedAgents || prunedLegacyAgents > 0" in FB)
 
 # ---------- 17-19. Kéo icon ----------
 def clamp(v, lo, hi):
@@ -402,7 +460,7 @@ def accept_main(cur_agent, cur_step, cur_completed, total, age_ms,
                           or new_completed > cur_completed)
 
 
-seq = [("Code-Android", "processing", 1, 0), ("UI-Panel", "processing", 2, 1),
+seq = [("Code-Main", "processing", 1, 0), ("UI-Emulator", "processing", 2, 1),
        ("Debug-Device", "processing", 3, 2), ("Debug-Device", "stuck", 3, 2)]
 accepted = [True] + [accept_main(seq[i-1][0], seq[i-1][2], seq[i-1][3], 4, 1000,
                                  seq[i][0], seq[i][1], seq[i][2], seq[i][3])
@@ -411,7 +469,7 @@ check("22 chuỗi emit video: cùng tổng, bước tăng qua agent + stuck đ�
       "nhận pha chính; heartbeat agent khác cùng bước chỉ vào registry",
       all(accepted)
       and not accept_main("Debug-Device", 3, 2, 4, 1000,
-                          "Code-Android", "processing", 3, 2)
+                          "Code-Main", "processing", 3, 2)
       and lead.index("noteAgentProgress(ctx, agentName")
           < lead.index('return "priority_rejected"'),
       "emit agent khác không tăng bước bị priority_rejected: thẻ đổi "
@@ -466,14 +524,84 @@ check("27 registry source: persist nguyên tử filesDir mỗi update, load "
       and "writeFileAtomic(" in sl(FB, "private static boolean persistAgents",
                                    "private static boolean persistProgressSeq")
       and "quarantineCorrupt(" in FB
-      and all(n in FB+(ROOT/'app/src/main/java/vn/hao/phonecontrol/AegisLogic.java').read_text() for n in ('"Lead"', '"Code-Android"', '"Code-Helper"',
-                                '"UI-Panel"', '"UI-Icon"', '"Debug-Logic"',
+      and all(n in FB+(ROOT/'app/src/main/java/vn/hao/phonecontrol/AegisLogic.java').read_text() for n in ('"Lead"', '"Code-Main"', '"Code-Sup"',
+                                '"UI-Emulator"', '"UI-Device"', '"Debug-Emulator"',
                                 '"Debug-Device"'))
       and (not uses_new_registry or "importLegacy" in FB),
       "nếu nối AgentRegistry v2 (aegis-agents-v2.txt) mà không "
       "importLegacy từ aegis-agents.json thì cài đè reset registry "
       "như REPORT 0.9.112")
 
+
+# 0.9.115 P0 crash tắt + Tailscale ownership + checklist luôn hiện.
+import pathlib as _pl
+_src=lambda n:(ROOT/'app/src/main/java/vn/hao/phonecontrol'/n).read_text()
+_crash=_src('CrashGuard.java');_app=_src('AegisApp.java')
+_man=(ROOT/'app/src/main/AndroidManifest.xml').read_text()
+_boot=_src('BootstrapManager.java');_clean=_src('CleanOffState.java')
+_main=_src('MainActivity.java');_priv=_src('PrivilegeManager.java')
+_rec=_src('ShutdownReceipt.java')
+check("31 crash tắt: CrashGuard ghi bằng chứng không nuốt crash, "
+      "AegisApp manifest, bước tắt cô lập Throwable",
+      'setDefaultUncaughtExceptionHandler' in _crash
+      and 'aegis-crash.json' in _crash and 'previous.uncaughtException' in _crash
+      and 'CrashGuard.install' in _app and 'android:name=".AegisApp"' in _man
+      and _boot.count('STOP_STEP_FAIL')>=4
+      and 'catch (Throwable e) { toast("Lỗi bật/tắt' in _main
+      and '"crash", CrashGuard.statusJson' in _boot)
+check("32 Tailscale ownership canonical: snapshot prev lúc bật, owned "
+      "chỉ khi nối thật, tắt ngắt+đọc lại, prev-on khôi phục, dirty rõ",
+      'tailscale_owned_by_aegis' in _clean
+      and 'tailscale_prev_vpn_snapshot' in _clean
+      and 'markTailscaleOwned' in _boot and 'markTailscaleOwned' in _priv
+      and 'tailscale_still_on_owned_by_aegis' in _clean
+      and 'tailscale_prev_on_not_restored' in _clean
+      and 'DISCONNECT_VPN' in _clean and 'CONNECT_VPN' in _clean
+      and 'tailscaleTargetReached(app)' in _clean
+      and 'CleanOffState.tailscaleOwned(app)' in _rec
+      and 'K_BOOT_TAILSCALE_ON, false' in _boot)
+check("33 checklist 14 dòng luôn hiện menu chính, đối soát probe thật, "
+      "không tự thu, lỗi/kẹt đúng dòng",
+      'powerPanel.setVisibility(View.VISIBLE);\n        powerExpanded = true;' in _main
+      and 'if (true) return;' in _main
+      and 'reconcileChecklist' in _boot and 'reconcileChecklist(this)' in _main
+      and 'checklist-' in _main and 'problemRow' in _main
+      and _boot.count('COMPONENTS.put(')==14)
+
+check("34 một icon duy nhất: orphan guard chống double attach, bubble "
+      "hẹp không che, checklist chữ không dính, watchdog stale 15s",
+      'single_icon_keep_attached_root' in _src('FloatingButton.java')
+      and 'removeViewImmediate(root)' in _src('FloatingButton.java')
+      and 'chưa có sự kiện mới' in _src('FloatingButton.java')
+      and 'dp(base,172)' in _src('FloatingButton.java')
+      and 'name.setPadding(0, 0, dp(8), 0)' in _main
+      and 'label = "Chờ nhu cầu"' in _main
+      and 'START_STEP_FAIL' in _src('LocalAgent.java'))
+
+check("35 offline relay: mất kết nối+giây stale+chờ đồng bộ, local vẫn "
+      "hiện, hàng đợi sync nối lại, chống replay seq, 4G chỉ khi cho phép",
+      'mất relay ' in _src('FloatingButton.java')
+      and 'relayStaleSec' in _src('AppState.java')
+      and 'progressPendingSync++' in _src('FloatingButton.java')
+      and 'progressPendingSync = 0' in _src('AppState.java')
+      and 'progressSeq <= seen.seq' in _src('FloatingButton.java')
+      and 'allow_mobile_data' in _src('RelayClient.java')
+      and 'chờ Wi-Fi (chưa cho phép dữ liệu di động)' in _src('RelayClient.java'))
+
+check("36 thẻ xác nhận dọn APK: hàng đợi bền, 3 lựa chọn, chờ Hào, "
+      "chọn xong mới làm, chống replay/trùng",
+      'aegis-confirm-queue.json' in _src('ConfirmCardQueue.java')
+      and 'already_chosen' in _src('ConfirmCardQueue.java')
+      and 'choice_not_in_card' in _src('ConfirmCardQueue.java')
+      and '/local/confirm-card' in _src('HttpServer.java')
+      and 'choiceRow' in _src('FloatingButton.java')
+      and 'needs_confirmation' in _src('ConfirmCardQueue.java'))
+
+check("37 bubble nguyên tử: title/detail/agent/%/giây một event, "
+      "không Xong thao tác nhỏ, smallOp stale 15s tự xóa",
+      'Xong thao tác nhỏ' not in _src('FloatingButton.java')
+      and 'Nguyên tử một event' in _src('FloatingButton.java')
+      and 'smallOpAtMs > 15000' in _src('FloatingButton.java'))
 
 print(f"\n{'ALL' if not failed else 'SOME'} FAULT DEVICE 0.9.112: "
       f"{len(passed)} PASS, {len(failed)} FAIL (no device touched)")
