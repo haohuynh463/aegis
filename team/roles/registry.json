@@ -1,0 +1,30 @@
+{
+  "code-main": {
+    "prompt": "prompts/agents/code-main.txt",
+    "sha256": "2b8420f565a374efeb57e221c734c664c836bbc3fd299a3e34ab801f68607ad5"
+  },
+  "code-sup": {
+    "prompt": "prompts/agents/code-sup.txt",
+    "sha256": "7922f5b230f2b0267f1e0939cbb35c4943fb5982cef9ebb0734f68bddab010e2"
+  },
+  "debug-device": {
+    "prompt": "prompts/agents/debug-device.txt",
+    "sha256": "409a7079089aa5953c611317f15728bd4c1f22f98303ab6b3646147c9b8310f3"
+  },
+  "debug-emulator": {
+    "prompt": "prompts/agents/debug-emulator.txt",
+    "sha256": "529d1b7db41b04c69d8c04f8c14a68de46ca83bd8a8b486e586ebe5984d60392"
+  },
+  "lead": {
+    "prompt": "prompts/agents/lead.txt",
+    "sha256": "d9810c262b7d1a377879dc1d063f52f4675a859f2077e94802e9d4fef3469cb6"
+  },
+  "ui-device": {
+    "prompt": "prompts/agents/ui-device.txt",
+    "sha256": "f953c8b81a2aa307c5a9bc02b3293d252a8cfec8894efaf3b93db25cfb9e0075"
+  },
+  "ui-emulator": {
+    "prompt": "prompts/agents/ui-emulator.txt",
+    "sha256": "975df94b782a58602adb92b4d0d3a695a0efd362421ef2b54f401ece4298894c"
+  }
+}

@@ -1,36 +1,76 @@
-# Secrets / local config — never commit
-config.json
-relay-config.json
-*.keystore
-*.jks
+# --- secrets / credentials: never commit ---
 .env
 .env.*
 !.env.example
-# Build outputs / binaries
-build-work/
-dist/
+config.json
+relay-config.json
+*-config.json
+!config.example.json
+credentials*
+*secret*.json
+*secret*.txt
+secrets/
+.secrets*
+!scripts/secret_scan.py
+*.pem
+*.key
+*.keystore
+debug.keystore
+id_rsa*
+*.p12
+*.pfx
+
+# --- runtime state (queue/workflow/checkpoints/ledgers/cooldowns) ---
+.aegis-progress-state.json
+.aegis-progress-state.json.lock
+team_queue_state.json
+team_queue_state.json.lock
+*state*.json
+*state*.json.lock
+*.lock
+/checkpoints/
+/workflow/
+spawn-manifests/
+context-cache/
+lesson-ledger/
+qa-queue*.json
+*ledger*.jsonl
+*.tmp*
+
+# --- evidence / build artifacts ---
+/evidence*/
+evidence-*/
+benchmark/results*.json
+benchmark/*.jsonl
+/build-work/
+/dist/
+__pycache__/
+*.pyc
 *.apk
 *.aab
+*.log
+
+# --- local media captures (evidence, not source) ---
+/ui-*.png
+/ui-*.jpg
+/icon-*.mp4
+/speed-test.mp4
+
+# --- merged from haohuynh463/aegis main .gitignore (2026-12-31, additive) ---
+*.jks
 *.idsig
 *.so
 libs/shizuku/*.aar
 helpers/*.apk
-# Models / large components
 local-ai/
 *.gguf
 *.onnx
 *.tar.bz2
-# Evidence / logs / private captures
-evidence*/
 floating-*/
 icon-*-frames/
 hyperos4-custom/
-*.log
 *.mp4
 *.png
 *.jpg
 *.jpeg
 *.webp
-.aegis-progress-state.json*
-__pycache__/
-*.pyc
