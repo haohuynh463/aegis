@@ -256,6 +256,19 @@ for page, key, visible_key in (
         print(f"agents dump chứa tab: {'Danh sách AI' in xml}")
 
 
+
+# Thẻ xác nhận pending: chỉ 2 nút lựa chọn, không Hủy yêu cầu thừa,
+# font lớn vẫn rõ (dump + screenshot artifact).
+req("POST", "/local/confirm-card", {
+    "id": "emu-card-1", "titleVi": "Gửi Messenger cho cục dàng bé bỏng?",
+    "detailVi": "Nội dung: anh về tới rồi nha. Chưa gửi khi chưa xác nhận.",
+    "choices": ["Xác nhận gửi", "Hủy"]})
+st = wait_for("09b-card-pending",
+              lambda s: floating(s).get("confirmCardPending") == "emu-card-1", 30)
+shot("09b-card-pending")
+xml = open(f"{OUT}/09b-card-pending.xml", encoding="utf-8", errors="ignore").read()
+print(f"card dump has choices: {'Xác nhận gửi' in xml}")
+assert st.get("confirmCards", {}).get("pending", {}).get("id") == "emu-card-1"
 # P0 regression tắt -> bật -> tắt: process sống, không crash lặp,
 # checklist vẫn hiện, nút đổi đúng trạng thái thật.
 def dump_xml(name):
