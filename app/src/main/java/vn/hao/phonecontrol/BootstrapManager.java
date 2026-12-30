@@ -435,9 +435,16 @@ public final class BootstrapManager {
     public static synchronized JSONObject stop(Context ctx, String source) throws Exception {
         Context app = ctx.getApplicationContext(); appCtx = app;
         // Chụp before + ghi biên nhận dở dang TRƯỚC mọi hành động tắt.
-        ShutdownReceipt.beginShutdown(app, source);
-        FloatingButton.eventIfIdle(app, "helper_off", "Đang tắt/đóng băng app phụ trợ",
-                "Khôi phục trạng thái trước", "");
+        // Cô lập Throwable từng bước tắt: một bước ném lỗi không
+        // crash process, các bước còn lại vẫn chạy, lỗi vào audit.
+        try { ShutdownReceipt.beginShutdown(app, source); }
+        catch (Throwable e) { AppState.audit(app, "STOP_STEP_FAIL",
+                "beginShutdown:" + e.getClass().getSimpleName()); }
+        try { FloatingButton.eventIfIdle(app, "helper_off",
+                "Đang tắt/đóng băng app phụ trợ",
+                "Khôi phục trạng thái trước", ""); }
+        catch (Throwable e) { AppState.audit(app, "STOP_STEP_FAIL",
+                "eventIfIdle:" + e.getClass().getSimpleName()); }
         int gen = ++generation; // hủy mọi làn đang thử lại
         phase = "stopping";
         lastSource = source;
@@ -458,14 +465,18 @@ public final class BootstrapManager {
         // gỡ Trợ năng của mình, kết thúc helper, khôi phục khóa xoay.
         // (Bản cũ chạy song song đóng băng + ngắt bind nên đóng băng có
         // thể thua cuộc đua, và không hề tắt dev/ADB/Trợ năng.)
-        CleanOffState.enforce(app, "bootstrap_stop_" + source);
+        try { CleanOffState.enforce(app, "bootstrap_stop_" + source); }
+        catch (Throwable e) { AppState.audit(app, "STOP_STEP_FAIL",
+                "cleanOff:" + e.getClass().getSimpleName()); }
         // Lõi tắt ngay: nút nổi/LLM/idle/relay/phiên (ControlService ACTION_OFF).
         try {
             Intent i = new Intent(app, ControlService.class)
                     .setAction(ControlService.ACTION_OFF);
             app.startService(i);
-        } catch (Exception ignored) {
-            LocalAgent.setEnabled(app, false);
+        } catch (Throwable ignored) {
+            try { LocalAgent.setEnabled(app, false); }
+            catch (Throwable e) { AppState.audit(app, "STOP_STEP_FAIL",
+                    "setEnabled:" + e.getClass().getSimpleName()); }
         }
         // Chỉ ghi đã tắt khi kiểm chứng thật từng dòng lõi.
         mark("accessibility", BankMode.isAccessibilityListed(app) ? "error" : "off",
@@ -807,8 +818,10 @@ public final class BootstrapManager {
         }
         SharedPreferences p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         boolean prevVpn = PrivilegeManager.vpnActive(app);
+        // Không nhận ownership trước khi nối thật: connect fail/
+        // chưa cài không để lại owned giả/dirty vĩnh viễn.
         p.edit().putBoolean(K_BOOT_PREV_VPN, prevVpn)
-                .putBoolean(K_BOOT_TAILSCALE_ON, !prevVpn).apply();
+                .putBoolean(K_BOOT_TAILSCALE_ON, false).apply();
         if (prevVpn) {
             markGen("tailscale", cg, "ready", "VPN đã nối sẵn, giữ nguyên", t0);
             return;
@@ -830,6 +843,7 @@ public final class BootstrapManager {
             sendTailscale(app, true);
             for (int i = 0; i < 20 && gen == generation; i++) {
                 if (PrivilegeManager.vpnActive(app)) {
+                    CleanOffState.markTailscaleOwned(app);
                     markGen("tailscale", cg, "ready", "Đã nối VPN bằng intent nền", t0);
                     return;
                 }
@@ -1103,6 +1117,105 @@ public final class BootstrapManager {
 
     /** Thuần đọc: không mark/không đổi phase/không gọi mạng. Đối soát
      *  ghi dòng nằm ở reconcileOnProcessStart/start/stop. */
+    /** Checklist 14 dòng luôn hiện ở menu chính: ngoài transition,
+     *  đối soát từng dòng từ probe thật (không tin cờ cũ). Trong
+     *  transition lane/CleanOff là nguồn sự thật, không chen. */
+    public static synchronized void reconcileChecklist(Context ctx) {
+        try {
+            if (transitionActive) return;
+            for (Component c : COMPONENTS.values())
+                if ("starting".equals(c.state) || "stopping".equals(c.state)
+                        || "waiting".equals(c.state)) return;
+            Context app = ctx.getApplicationContext(); appCtx = app;
+            boolean on = LocalAgent.enabled;
+            boolean a11yListed = BankMode.isAccessibilityListed(app);
+            mark("accessibility",
+                    AppState.accessibility != null ? "ready"
+                            : a11yListed ? "degraded" : "off",
+                    AppState.accessibility != null ? "Đã nối (probe thật)"
+                            : a11yListed ? "Đã đăng ký, chưa nối"
+                            : "Đã gỡ đăng ký (probe thật)", 0);
+            boolean floating = false;
+            try { floating = FloatingButton.statusJson()
+                    .optBoolean("visible", false); } catch (Throwable ignored) {}
+            mark("floating", floating ? "ready" : "off",
+                    floating ? "Đang hiện (probe thật)" : "Đã ẩn (probe thật)", 0);
+            mark("relay", AppState.relayConnected ? "ready"
+                            : AppState.sessionActive ? "degraded" : "off",
+                    AppState.relayConnected ? "Đã nối relay (probe thật)"
+                            : AppState.sessionActive ? "Phiên sẵn sàng, relay đang nối lại"
+                            : "Đã ngắt (probe thật)", 0);
+            mark("llm", LocalModel.isHealthy() ? "ready" : "off",
+                    LocalModel.isHealthy() ? "Đã nạp (probe thật)"
+                            : "Đã dừng/chưa nạp (probe thật)", 0);
+            SharedPreferences p = app.getSharedPreferences(PREFS,
+                    Context.MODE_PRIVATE);
+            boolean helper = p.getBoolean("helper_active", false);
+            mark("helper", helper ? "ready" : on ? "not_needed" : "off",
+                    helper ? "Phiên helper đang mở"
+                            : on ? "Chưa mở, chỉ khi việc cần" : "Đã kết thúc", 0);
+            boolean shell = NearRootManager.shellReady();
+            boolean binder = NearRootManager.binderAlive();
+            mark("shizuku", shell ? "ready" : binder ? "degraded"
+                            : on ? "not_needed" : "off",
+                    shell ? "Shell đã bind (probe thật)"
+                            : binder ? "Binder còn sống, shell chưa bind"
+                            : on ? "Chưa mở, chỉ khi việc cần" : "Đã tắt (probe thật)", 0);
+            for (String[] hp : new String[][]{{"hail","com.aistra.hail"},
+                    {"termux","com.termux"}}) {
+                JSONObject probe = NearRootManager
+                        .packageFreezeProbe(app, hp[1]);
+                boolean installed = probe.optBoolean("installed", true);
+                boolean frozen = probe.optBoolean("suspended")
+                        || probe.optBoolean("disabled");
+                mark(hp[0], !installed ? "not_needed"
+                                : frozen ? (on ? "not_needed" : "off")
+                                : helper ? "ready" : "degraded",
+                        !installed ? "Chưa cài"
+                                : frozen ? "Đã đóng băng (probe thật)"
+                                : helper ? "Đang mở băng cho phiên helper"
+                                : "Đang mở băng ngoài phiên helper", 0);
+            }
+            String vd = ShutdownReceipt.probeItem(app, "virtual_display")
+                    .optString("state", "unknown");
+            mark("virtual_display", "on".equals(vd) ? "ready"
+                            : "off".equals(vd) ? (on ? "not_needed" : "off")
+                            : "degraded",
+                    "Probe thật: " + vd, 0);
+            String vlm = ShutdownReceipt.probeItem(app, "vlm")
+                    .optString("state", "unknown");
+            mark("vlm", "on".equals(vlm) ? "ready"
+                            : "off".equals(vlm) ? (on ? "not_needed" : "off")
+                            : "degraded",
+                    "Probe thật: " + vlm, 0);
+            int dev = getGlobal(app,
+                    android.provider.Settings.Global.DEVELOPMENT_SETTINGS_ENABLED);
+            int adb = getGlobal(app,
+                    android.provider.Settings.Global.ADB_ENABLED);
+            int wifi = getGlobal(app, "adb_wifi_enabled");
+            boolean devOn = dev == 1 || adb == 1 || wifi == 1;
+            boolean devUnknown = dev < 0 || adb < 0 || wifi < 0;
+            mark("adb", devUnknown ? "degraded" : devOn ? "ready" : "off",
+                    "Nhà phát triển/ADB/Gỡ lỗi Wi-Fi = "
+                            + dev + "/" + adb + "/" + wifi + " (đọc thật)", 0);
+            boolean vpn = PrivilegeManager.vpnActive(app);
+            boolean owned = CleanOffState.tailscaleOwned(app);
+            mark("tailscale", vpn ? "ready" : "off",
+                    vpn ? (owned ? "VPN Aegis bật đang nối"
+                                    : "VPN của bạn đang nối, giữ nguyên")
+                            : owned ? "VPN đã tắt, ownership chờ dọn"
+                            : "VPN không nối (probe thật)", 0);
+            mark("rotation", "ready",
+                    "Khóa xoay giữ nguyên của bạn (không đụng)", 0);
+            org.json.JSONArray reasons = CleanOffState.dirtyReasons(app);
+            boolean clean = !on && reasons.length() == 0;
+            mark("bank_clean", on ? "not_needed" : clean ? "off" : "degraded",
+                    on ? "AI đang bật, chưa xét sạch ngân hàng"
+                            : clean ? "Máy sạch (probe thật)"
+                            : "Chưa sạch: " + reasons.toString(), 0);
+        } catch (Throwable ignored) {}
+    }
+
     public static JSONObject status(Context ctx) throws Exception {
         String shownPhase = LocalAgent.enabled && bootStartedAtMs == 0
                 && "off".equals(phase) ? "core_ready" : phase;
@@ -1119,6 +1232,10 @@ public final class BootstrapManager {
                 .put("foregroundCarousel", false)
                 .put("policyVi", "Bật một chạm: lõi song song nền; helper chỉ mở khi việc cần; " +
                         "tắt thì dọn sạch như chưa bật: dev/ADB/Trợ năng tắt, đóng băng helper, VPN Aegis bật thì ngắt")
+                .put("crash", CrashGuard.statusJson(ctx))
+                .put("tailscaleOwnedByAegis",
+                        CleanOffState.tailscaleOwned(ctx))
+                .put("tailscalePrevVpn", CleanOffState.tailscalePrevVpn(ctx))
                 .put("transitionDirection", transitionDirection)
                 .put("transitionActive", transitionActive)
                 .put("transitionStartedAtMs", transitionStartedAtMs)
