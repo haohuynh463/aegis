@@ -1,9 +1,14 @@
 name: Android
 on:
   push:
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 permissions: {}
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   unit:
     permissions: { contents: read }
@@ -55,6 +60,12 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Fetch ADB embedded libs (SHA-256 pinned)
         run: bash scripts/fetch-adb-libs.sh
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: aegis-avd-api33-x86_64-google-apis-v1
       - name: Install Android SDK packages
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true

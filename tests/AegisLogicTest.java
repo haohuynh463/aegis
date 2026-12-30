@@ -1085,6 +1085,102 @@ public final class AegisLogicTest {
                         "can you open developer options")
                 && AegisLogic.devOptionsOpenRequest(
                         "could you open developer options"));
+        // BUG-GATEC-NEG-04: regression rộng đúng 18 case theo lớp.
+        String[] neg04 = {
+            "would i enable wireless debugging",
+            "would we enable wireless debugging",
+            "could we enable wireless debugging",
+            "should we enable wireless debugging",
+            "how to enable wireless debugging",
+            "how can i enable wireless debugging",
+            "how should we enable wireless debugging",
+            "is it safe to enable wireless debugging",
+            "is it necessary to enable wireless debugging",
+            "if we enable wireless debugging",
+            "what happens if we enable wireless debugging",
+            "do we need to enable wireless debugging",
+            "c\u00e1ch b\u1eadt g\u1ee1 l\u1ed7i wifi",
+            "t\u00f4i n\u00ean b\u1eadt g\u1ee1 l\u1ed7i wifi",
+            "n\u1ebfu b\u1eadt g\u1ee1 l\u1ed7i wifi",
+            "h\u01b0\u1edbng d\u1eabn b\u1eadt g\u1ee1 l\u1ed7i wifi",
+            "h\u01b0\u1edbng d\u1eabn m\u1edf t\u00f9y ch\u1ecdn"
+                + " nh\u00e0 ph\u00e1t tri\u1ec3n",
+            "is it safe to open developer options",
+        };
+        check("NEG-04 \u0111\u1ee7 18 case", neg04.length == 18);
+        for (String q : neg04)
+            check("NEG-04 kh\u00f4ng ch\u1ea1m: " + q,
+                    q.contains("developer options")
+                        || q.contains("ph\u00e1t tri\u1ec3n")
+                        ? !AegisLogic.devOptionsOpenRequest(q)
+                        : AegisLogic.adbWifiMode(q).isEmpty());
+        // Bi\u1ebfn th\u1ec3 c\u00f9ng l\u1edbp: m\u1ecdi modal x i/we.
+        for (String modal : new String[]{"can", "could", "shall",
+                "may", "would", "should"})
+            for (String subj : new String[]{"i", "we"}) {
+                check("NEG-04 modal+subj kh\u00f4ng ch\u1ea1m: "
+                        + modal + " " + subj,
+                        AegisLogic.adbWifiMode(modal + " " + subj
+                            + " enable wireless debugging").isEmpty()
+                        && !AegisLogic.devOptionsOpenRequest(
+                            modal + " " + subj
+                            + " open developer options"));
+                check("NEG-04 subj+modal kh\u00f4ng ch\u1ea1m: "
+                        + subj + " " + modal,
+                        AegisLogic.adbWifiMode(subj + " " + modal
+                            + " enable wireless debugging").isEmpty());
+            }
+        String[] neg04Variants = {
+            "how do we disable wireless debugging",
+            "how can we open developer options",
+            "show me how to enable wireless debugging",
+            "is it allowed to enable wireless debugging",
+            "is it possible to open developer options",
+            "if i disable wireless debugging",
+            "what happens when we enable wireless debugging",
+            "what will happen if we open developer options",
+            "do i need to enable wireless debugging",
+            "do we have to open developer options",
+            "guide to enable wireless debugging",
+            "instructions to open developer options",
+            "c\u00e1ch m\u1edf t\u00f9y ch\u1ecdn nh\u00e0"
+                + " ph\u00e1t tri\u1ec3n",
+            "c\u00e1ch \u0111\u1ec3 t\u1eaft g\u1ee1 l\u1ed7i wifi",
+            "n\u00ean m\u1edf t\u00f9y ch\u1ecdn nh\u00e0"
+                + " ph\u00e1t tri\u1ec3n",
+            "n\u1ebfu t\u00f4i m\u1edf t\u00f9y ch\u1ecdn"
+                + " nh\u00e0 ph\u00e1t tri\u1ec3n",
+            "h\u01b0\u1edbng d\u1eabn t\u00f4i t\u1eaft"
+                + " g\u1ee1 l\u1ed7i wifi",
+            "h\u01b0\u1edbng d\u1eabn c\u00e1ch m\u1edf"
+                + " t\u00f9y ch\u1ecdn nh\u00e0 ph\u00e1t tri\u1ec3n",
+        };
+        for (String q : neg04Variants)
+            check("NEG-04 bi\u1ebfn th\u1ec3 kh\u00f4ng ch\u1ea1m: " + q,
+                    q.contains("developer options")
+                        || q.contains("ph\u00e1t tri\u1ec3n")
+                        ? !AegisLogic.devOptionsOpenRequest(q)
+                        : AegisLogic.adbWifiMode(q).isEmpty());
+        // Positive control NEG-04: can/could you + l\u1ec7nh r\u00f5.
+        check("NEG-04 can/could you v\u1eabn ch\u1ea1y",
+                "on".equals(AegisLogic.adbWifiMode(
+                        "can you enable wireless debugging"))
+                && "off".equals(AegisLogic.adbWifiMode(
+                        "could you disable wireless debugging"))
+                && AegisLogic.devOptionsOpenRequest(
+                        "can you open developer options")
+                && AegisLogic.devOptionsOpenRequest(
+                        "could you open developer options"));
+        check("NEG-04 l\u1ec7nh r\u00f5 v\u1eabn ch\u1ea1y",
+                "on".equals(AegisLogic.adbWifiMode(
+                        "please enable wireless debugging"))
+                && "off".equals(AegisLogic.adbWifiMode(
+                        "disable wireless debugging please"))
+                && "on".equals(AegisLogic.adbWifiMode(
+                        "b\u1eadt g\u1ee1 l\u1ed7i wifi cho t\u00f4i"))
+                && AegisLogic.devOptionsOpenRequest(
+                        "m\u1edf t\u00f9y ch\u1ecdn nh\u00e0"
+                        + " ph\u00e1t tri\u1ec3n cho t\u00f4i"));
         // Gate C BUG-09118-02: switch chỉ cùng hàng/bounds nhãn.
         check("switch cùng hàng nhãn",
                 AegisLogic.switchSameRowAsLabel(100, 220, 130, 190));

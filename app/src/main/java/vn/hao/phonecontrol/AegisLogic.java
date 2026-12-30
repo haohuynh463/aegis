@@ -973,7 +973,14 @@ final class AegisLogic {
      *  vẫn chạy (chỉ chặn can/may/shall + I, không chặn can you).
      *  BUG-GATEC-NEG-03: shall we/can we/could I/may we/how do I/
      *  is it alright/what if/avoid + enable/open cũng không chạm;
-     *  can/could you vẫn là lệnh nhờ việc, vẫn chạy. */
+     *  can/could you vẫn là lệnh nhờ việc, vẫn chạy.
+     *  BUG-GATEC-NEG-04 (theo LỚP, không vá từng case): mọi modal
+     *  can/could/shall/may/would/should + i/we (cả i/we + modal:
+     *  đề xuất/tuyên bố, không phải lệnh rõ), how..., is it...,
+     *  if/what happens if/do we need... đều là hỏi/giả định;
+     *  Việt cách/nên/nếu/hướng dẫn + động từ là hỏi cách/ý/giả
+     *  định/hướng dẫn, không chạm. Chỉ can/could you + động từ
+     *  và lệnh rõ (enable/bật/mở... cho tôi) mới chạy. */
     private static boolean questionCheckOrNegated(String raw, String f) {
         String cleaned = cleanRaw(raw);
         if (cleaned.contains("?") || cleaned.contains("؟")
@@ -989,13 +996,32 @@ final class AegisLogic {
         String[] phrases = {" kiem tra ", " trang thai ", " the nao ",
             " la gi ", " o dau ", " hay khong ", " duoc khong ",
             " co phai ", " phai khong ", " vi sao ", " tai sao ",
-            " theo doi ", " bat dau ", " co nen ", " should i ",
-            " shall i ", " can i ", " may i ", " is it ok ",
-            " is it okay ",
-            // NEG-03: hỏi ý/cách/giả định, không phải lệnh.
-            " shall we ", " can we ", " could i ", " may we ",
-            " how do i ", " is it alright ", " what if "};
+            " theo doi ", " bat dau "};
         for (String ph : phrases) if (p.contains(ph)) return true;
+        // NEG-04 theo lớp: một regex cho cả họ câu hỏi/giả định/
+        // hướng dẫn, không liệt kê từng biến thể. "can/could you"
+        // không khớp (you không thuộc i/we) nên lệnh nhờ việc chạy.
+        String[] classes = {
+            // modal + i/we và i/we + modal (hỏi ý/đề xuất).
+            "\\b(can|could|shall|may|would|should)\\s+(i|we)\\b",
+            "\\b(i|we)\\s+(can|could|shall|may|would|should)\\b",
+            // how... / is it... : hỏi cách/trạng thái/điều kiện.
+            "\\bhow\\b", "\\bis\\s+it\\b",
+            // if / what happens (if|when) / do|does + i/we (need...).
+            "\\bif\\b", "\\bwhat\\s+(happens|will happen"
+                + "|would happen)\\b",
+            "\\b(do|does)\\s+(i|we)\\b",
+            // Việt: cách/nên/nếu/hướng dẫn (+động từ) = hỏi, không lệnh.
+            // Fold mất dấu: cach/nen/neu/huong dan không xuất hiện
+            // trong lệnh rõ bật/tắt/mở đích này.
+            "\\b(cach|nen|neu)\\b",
+            "\\bhuong\\s+dan\\b", "\\bchi\\s+dan\\b",
+            // Anh cùng lớp hướng dẫn: guide/instructions/tutorial.
+            "\\b(guide|instruction|instructions|tutorial)\\b",
+            "\\bstep\\s+by\\s+step\\b"};
+        for (String rx : classes)
+            if (java.util.regex.Pattern.compile(rx).matcher(f).find())
+                return true;
         String[] tokens = {"dung", "khong", "chua", "khoan", "cam",
             "ngung", "dang", "xem", "hoi", "sao", "tranh",
             // n't đã chuẩn hoá thành "not"; dạng không nháy giữ lại.
