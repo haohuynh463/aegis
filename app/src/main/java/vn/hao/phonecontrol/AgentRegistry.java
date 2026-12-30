@@ -89,7 +89,7 @@ final class AgentRegistry {
      *  Hào chốt: hoạt động/tắt, thời gian hoạt động, nhiệm vụ,
      *  đang làm, bước, %, giây pha/tổng, lỗi). */
     static final class Row {
-        final String agent, state, stateVi, title, detail;
+        final String agent, state, stateVi, presence, title, detail;
         final String doneDetail, nextDetail, error;
         final boolean active, hasData, phoneOpOwner;
         /** Nhóm xếp hiển thị: 0 active+thao tác máy, 1 active,
@@ -113,6 +113,8 @@ final class AgentRegistry {
                 boolean phoneOpOwner) {
             this.agent = agent; this.state = state;
             this.stateVi = stateVi; this.active = active;
+            this.presence = AegisLogic.agentPresence(state,
+                    active, hasData);
             this.hasData = hasData; this.title = title;
             this.detail = detail; this.doneDetail = doneDetail;
             this.nextDetail = nextDetail; this.error = error;

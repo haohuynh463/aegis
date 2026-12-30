@@ -265,10 +265,21 @@ def progress_enabled():
         "0", "off", "no", "false", "")
 
 
+PRESENCES = ("online", "offline", "stuck")
+
+
+def presence_state(presence):
+    """Presence agent hệ thống -> state registry phía máy."""
+    return {"online": "processing", "offline": "idle",
+            "stuck": "stuck"}.get(
+                presence.strip().lower()
+                if isinstance(presence, str) else "", "")
+
+
 def emit(state="processing", title="", detail="", step=0, total=0,
          completed=0, error="", agent="", timeout_ms=600000,
          relay_timeout_s=8, done_detail="", next_detail="",
-         sub_current=0, sub_total=0):
+         sub_current=0, sub_total=0, presence=""):
     """Phát một sự kiện progress. Trả dict kết quả, không bao giờ ném.
 
     Sai validator: không phát lên máy, trả error='validation:...'
@@ -278,6 +289,29 @@ def emit(state="processing", title="", detail="", step=0, total=0,
     agent = canonical_agent(agent)
     # Không coerce state lạ thành processing, không int(bool/float):
     # đầu vào sai bị validator từ chối nguyên trạng.
+    if presence:
+        # Presence làn riêng: agent canonical bắt buộc, stuck
+        # cần error/title; state suy từ presence, máy chỉ cập
+        # nhật registry+journal, không đổi pha chính.
+        if not isinstance(presence, str) or \
+                presence.strip().lower() not in PRESENCES:
+            return {"ok": False,
+                    "error": f"validation: presence lạ: {presence!r}",
+                    "payload": {}}
+        presence = presence.strip().lower()
+        state = presence_state(presence)
+        if not detail:
+            detail = title
+        if presence == "online" and not next_detail:
+            next_detail = detail
+        if agent not in AGENTS:
+            return {"ok": False,
+                    "error": "validation: presence cần agent canonical",
+                    "payload": {}}
+        if presence == "stuck" and not (error or title):
+            return {"ok": False,
+                    "error": "validation: presence stuck cần error/title",
+                    "payload": {}}
     invalid = validate_progress(state, step, total, completed, title,
                                 detail, done_detail, next_detail,
                                 error, sub_current, sub_total,
@@ -318,6 +352,7 @@ def emit(state="processing", title="", detail="", step=0, total=0,
         "_idem": uuid.uuid4().hex,
         "progressSession": _session,
         "progressSeq": _seq,
+        "presence": presence if isinstance(presence, str) else "",
     }
     if invalid:
         _log(f"REJECT validation agent={agent} state={state} "
@@ -781,6 +816,14 @@ def main(argv=None):
     p_emit.add_argument("--error", default="")
     p_emit.add_argument("--strict", action="store_true",
                         help="exit 1 nếu phát thất bại (mặc định không chặn)")
+    p_presence = sub.add_parser(
+        "presence",
+        help="agent hệ thống ONLINE/OFFLINE/STUCK (registry+journal, "
+             "không đổi pha chính)")
+    _add_common(p_presence)
+    p_presence.add_argument("--presence", required=True,
+                            choices=PRESENCES)
+    p_presence.add_argument("--error", default="")
     p_run = sub.add_parser("run", help="chạy lệnh thật + progress tự động")
     _add_common(p_run)
     p_run.add_argument("--completed-after", type=int, default=None)
@@ -815,6 +858,18 @@ def main(argv=None):
     p_stop.add_argument("--state", default="", choices=STATES + ("",))
     p_stop.add_argument("--error", default="")
     args = parser.parse_args(argv)
+    if args.mode == "presence":
+        result = emit(title=args.title, detail=args.detail,
+                      step=args.step, total=args.total,
+                      completed=args.completed, error=args.error,
+                      agent=args.agent, presence=args.presence)
+        print(json.dumps({"ok": result["ok"],
+                          "skipped": bool(result.get("skipped")),
+                          "error": result.get("error", "")},
+                         ensure_ascii=False))
+        if str(result.get("error", "")).startswith("validation:"):
+            return 2
+        return 0
     if args.mode == "emit":
         result = emit(args.state, args.title, args.detail, args.step,
                       args.total, args.completed, args.error, args.agent,

@@ -63,6 +63,20 @@ public class ControlAccessibilityService extends AccessibilityService {
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         int et=event.getEventType(); if(et==AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED||et==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED||et==AccessibilityEvent.TYPE_WINDOWS_CHANGED) invalidateUiCache();
+        // Foreground thật (package+class activity) cho icon:
+        // phát hiện HyperOS ẩn overlay ở Tùy chọn nhà phát triển
+        // để status báo systemHidden/visible=false thật, thoát ra
+        // hiện lại + emit. Chỉ TYPE_WINDOW_STATE_CHANGED mang
+        // class activity đáng tin; content-changed class là view.
+        if (et == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            CharSequence pkg = event.getPackageName();
+            CharSequence cls = event.getClassName();
+            if (pkg != null) LocalAgent.lastPackage = pkg.toString();
+            if (cls != null) LocalAgent.lastClass = cls.toString();
+            FloatingButton.noteForegroundWindow(this,
+                    pkg == null ? "" : pkg.toString(),
+                    cls == null ? "" : cls.toString());
+        }
         // Ngân hàng lên tiền cảnh: tự tắt Trợ năng + nhà phát triển, khỏi nút.
         BankMode.onAccessibilityEvent(this, event);
         // Tầng 1 AI trên máy: tắt thì LocalAgent trả về ngay, không đọc gì.

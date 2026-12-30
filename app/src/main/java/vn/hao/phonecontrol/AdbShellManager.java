@@ -9,37 +9,17 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyFactory;
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
-import java.security.SecureRandom;
 import java.security.Security;
 import java.security.cert.Certificate;
-import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
-import java.security.spec.PKCS8EncodedKeySpec;
-import java.util.Date;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.muntashirakon.adb.AbsAdbConnectionManager;
 import io.github.muntashirakon.adb.AdbPairingRequiredException;
 import io.github.muntashirakon.adb.AdbStream;
-import android.sun.security.x509.AlgorithmId;
-import android.sun.security.x509.CertificateAlgorithmId;
-import android.sun.security.x509.CertificateSerialNumber;
-import android.sun.security.x509.CertificateValidity;
-import android.sun.security.x509.CertificateVersion;
-import android.sun.security.x509.CertificateX509Key;
-import android.sun.security.x509.X500Name;
-import android.sun.security.x509.X509CertImpl;
-import android.sun.security.x509.X509CertInfo;
 
 /**
  * ADB không dây nhúng trực tiếp trong Aegis, thay Shizuku/Hail
@@ -63,6 +43,8 @@ public final class AdbShellManager {
 
     private static volatile Manager manager;
     private static volatile String lastError = "";
+    private static volatile String certState = "not_loaded";
+    private static volatile String certReason = "";
     private static volatile long connectedAtMs = 0;
 
     private AdbShellManager() {}
@@ -73,26 +55,26 @@ public final class AdbShellManager {
 
         Manager(Context ctx) throws Exception {
             File dir = new File(ctx.getFilesDir(), "adb");
-            if (!dir.exists() && !dir.mkdirs())
-                throw new IllegalStateException("adb_key_dir_create_failed");
-            File keyFile = new File(dir, "adb_key.pkcs8");
-            File certFile = new File(dir, "adb_cert.der");
-            if (keyFile.isFile() && certFile.isFile()) {
-                byte[] keyBytes = readAll(keyFile);
-                privateKey = KeyFactory.getInstance("RSA")
-                        .generatePrivate(new PKCS8EncodedKeySpec(keyBytes));
-                try (InputStream in = new FileInputStream(certFile)) {
-                    certificate = (X509Certificate) CertificateFactory
-                            .getInstance("X.509").generateCertificate(in);
-                }
-            } else {
-                KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
-                gen.initialize(2048, new SecureRandom());
-                KeyPair pair = gen.generateKeyPair();
-                privateKey = pair.getPrivate();
-                certificate = selfSigned(pair);
-                writeAll(keyFile, privateKey.getEncoded());
-                writeAll(certFile, certificate.getEncoded());
+            // Sinh/nạp/tự-phục-hồi danh tính TLS: xem AdbCertificate
+            // (root cause "Subject class type invalid" 0.9.117).
+            AdbCertificate.Identity identity =
+                    AdbCertificate.loadOrCreate(dir);
+            privateKey = identity.privateKey;
+            certificate = identity.certificate;
+            certState = identity.state.name().toLowerCase();
+            certReason = identity.reason;
+            if (identity.state != AdbCertificate.State.LOADED) {
+                // Danh tính mới => ghép nối cũ hết hiệu lực. Xóa cờ
+                // paired để trạng thái thật, Hào ghép lại một lần;
+                // không báo paired giả với cert chưa từng ghép.
+                boolean wasPaired = paired(ctx);
+                if (wasPaired)
+                    prefs(ctx).edit().putBoolean(K_PAIRED, false)
+                            .remove(K_PAIRED_AT).apply();
+                AppState.audit(ctx, "ADB_CERT_" + certState.toUpperCase(),
+                        identity.reason
+                                + (wasPaired
+                                        ? " pairing_invalidated" : ""));
             }
             setApi(Build.VERSION.SDK_INT);
             setTimeout(15, TimeUnit.SECONDS);
@@ -102,47 +84,6 @@ public final class AdbShellManager {
         @Override protected PrivateKey getPrivateKey() { return privateKey; }
         @Override protected Certificate getCertificate() { return certificate; }
         @Override protected String getDeviceName() { return DEVICE_NAME; }
-    }
-
-    private static byte[] readAll(File f) throws Exception {
-        try (InputStream in = new FileInputStream(f);
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[8192]; int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            return out.toByteArray();
-        }
-    }
-
-    private static void writeAll(File f, byte[] bytes) throws Exception {
-        try (FileOutputStream out = new FileOutputStream(f)) {
-            out.write(bytes);
-            out.getFD().sync();
-        }
-        // Khóa riêng chỉ app đọc được (filesDir đã riêng, thêm 600).
-        f.setReadable(false, false); f.setReadable(true, true);
-        f.setWritable(false, false); f.setWritable(true, true);
-    }
-
-    private static X509Certificate selfSigned(KeyPair pair) throws Exception {
-        Date now = new Date();
-        Date expiry = new Date(now.getTime()
-                + 10L * 365 * 24 * 3600 * 1000);
-        X509CertInfo info = new X509CertInfo();
-        info.set(X509CertInfo.VALIDITY, new CertificateValidity(now, expiry));
-        info.set(X509CertInfo.SERIAL_NUMBER, new CertificateSerialNumber(
-                new BigInteger(64, new SecureRandom())));
-        X500Name name = new X500Name("CN=Aegis, O=Hao, C=VN");
-        info.set(X509CertInfo.SUBJECT, name);
-        info.set(X509CertInfo.ISSUER, name);
-        info.set(X509CertInfo.KEY, new CertificateX509Key(pair.getPublic()));
-        info.set(X509CertInfo.VERSION, new CertificateVersion(
-                CertificateVersion.V3));
-        AlgorithmId algo = new AlgorithmId(
-                AlgorithmId.sha256WithRSAEncryption_oid);
-        info.set(X509CertInfo.ALGORITHM_ID, new CertificateAlgorithmId(algo));
-        X509CertImpl cert = new X509CertImpl(info);
-        cert.sign(pair.getPrivate(), "SHA256withRSA");
-        return cert;
     }
 
     /** Nạp Conscrypt (TLS 1.3 + exporter cho pairing) + khóa. */
@@ -357,6 +298,8 @@ public final class AdbShellManager {
                 .put("connectedAtMs", connectedAtMs)
                 .put("uid", isConnected() ? 2000 : -1)
                 .put("lastError", lastError)
+                .put("certState", certState)
+                .put("certReason", certReason)
                 .put("pairingVi", paired(ctx)
                         ? "Đã ghép một lần, tự nối lại qua mDNS"
                         : "Chưa ghép: Cài đặt > Gỡ lỗi không dây > "

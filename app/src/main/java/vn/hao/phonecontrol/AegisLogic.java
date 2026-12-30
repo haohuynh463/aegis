@@ -104,8 +104,14 @@ final class AegisLogic {
     static int clampInt(int value, int min, int max) {
         return Math.max(min, Math.min(Math.max(min, max), value));
     }
-    /** Agent còn "hoạt động" nếu heartbeat progress trong ngưỡng này. */
-    static final long AGENT_ACTIVE_MS = 45000L;
+    /** Agent còn "hoạt động" nếu heartbeat progress trong ngưỡng
+     *  này. Checkpoint máy ép tối đa 5 phút + grace 1 phút: ngưỡng
+     *  cũ 45s làm Danh sách AI tất cả off sai giữa hai checkpoint/
+     *  bước build dài (d8 >45s) dù đội vẫn đang làm (30/12/2026). */
+    static final long AGENT_ACTIVE_MS = 360000L;
+    /** Ngưỡng stale riêng cho reset startedAt nhiệm vụ mới: giữ
+     *  45s, không đổi theo cửa sổ hiển thị Danh sách AI. */
+    static final long AGENT_STALE_RESET_MS = 45000L;
 
     /** Bubble không ghim: hiện từ shownAt, bắt đầu fade sau 3,5s
      *  (done: 4,5s giữ rõ kết quả), ẩn hẳn sau fade. Panel mở/
@@ -601,6 +607,30 @@ final class AegisLogic {
      *  chưa có dữ kiện -> Tắt; đang tươi -> Đang hoạt động; kẹt/xong
      *  ghi đúng; animated mà mất heartbeat -> Tắt (mất tín hiệu),
      *  không bịa đang chạy. */
+    /** Presence Danh sách AI: CHỈ ONLINE/OFFLINE/STUCK (Hào
+     *  chốt 30/12/2026), gồm agent phía hệ thống Lead
+     *  (code/build/test/research) lẫn agent thao tác máy.
+     *  Kẹt giữ STUCK kể cả hết tươi; đang hoạt động tươi là
+     *  ONLINE; còn lại (xong/tắt/mất tín hiệu/chưa dữ kiện)
+     *  OFFLINE. */
+    static String agentPresence(String state, boolean active,
+            boolean hasData) {
+        if (hasData && "stuck".equals(state)) return "STUCK";
+        return active ? "ONLINE" : "OFFLINE";
+    }
+    /** Presence emit -> state registry: online=processing,
+     *  offline=idle, stuck=stuck; lạ/rỗng trả "". Presence là
+     *  làn riêng: chỉ registry + journal, không đổi pha chính
+     *  icon/bubble (agent hệ thống xong không tắt pha máy). */
+    static String presenceState(String presence) {
+        String p = safe(presence).trim().toLowerCase(
+                java.util.Locale.ROOT);
+        if ("online".equals(p)) return "processing";
+        if ("offline".equals(p)) return "idle";
+        if ("stuck".equals(p)) return "stuck";
+        return "";
+    }
+
     static String agentStateVi(String state, boolean active,
             boolean hasData) {
         if (!hasData) return "Tắt";
@@ -803,7 +833,7 @@ final class AegisLogic {
                         || newTotal != prevTotal))
             return true;
         boolean stale = prevLastSeenMs <= 0
-                || nowMs - prevLastSeenMs > AGENT_ACTIVE_MS;
+                || nowMs - prevLastSeenMs > AGENT_STALE_RESET_MS;
         if ("stuck".equals(prevState) && !newTerminal) {
             // Retry sau stuck: cùng nhiệm vụ nếu tổng khớp (hoặc
             // total=0 cả hai mà bước không quay về đầu) và tiến độ
@@ -867,6 +897,50 @@ final class AegisLogic {
                     / (double) subTotal;
         return (int) Math.round(100.0 * Math.min(done, total) / total);
     }
+    /** % hiển thị icon/bubble: CHỈ % bước thao tác trên máy
+     *  Hào (Hào chốt 30/12/2026 bỏ % phía hệ thống Lead khỏi
+     *  Aegis; Lead báo tiến độ cho Lead chính, không emit % lên
+     *  máy). Pha hệ thống đang chạy mà không thao tác máy ->
+     *  -1 (không hiện %/bước hệ thống). Đang thao tác máy ->
+     *  % bước máy thật. */
+    static int displayPercent(boolean systemPhaseActive,
+            boolean phoneOpActive, int completed, int total,
+            int subCurrent, int subTotal) {
+        if (systemPhaseActive && !phoneOpActive) return -1;
+        return progressPercent(completed, total, subCurrent, subTotal);
+    }
+    static boolean showStepPercent(boolean systemPhaseActive,
+            boolean phoneOpActive, int total) {
+        return total > 0 && displayPercent(systemPhaseActive,
+                phoneOpActive, 0, total, 0, 0) >= 0;
+    }
+    // ---- Tự thích nghi an toàn (0.9.118 khung) ----
+    /** Việc lạ lặp >= ngưỡng mới soạn nháp playbook gửi duyệt. */
+    static final int DRAFT_REPEAT_THRESHOLD = 3;
+    /** Máy trạng thái nháp: draft -> pending_approval ->
+     *  approved|rejected. Mọi chuyển khác trả "" (fail-closed):
+     *  chưa duyệt tuyệt đối không tự chạy playbook mới. */
+    static String draftNextState(String state, String action) {
+        String st = safe(state), ac = safe(action);
+        if ("draft".equals(st) && "submit".equals(ac))
+            return "pending_approval";
+        if ("pending_approval".equals(st) && "approve".equals(ac))
+            return "approved";
+        if ("pending_approval".equals(st) && "reject".equals(ac))
+            return "rejected";
+        return "";
+    }
+    static boolean draftCanAutoRun(String state) {
+        return "approved".equals(safe(state));
+    }
+    /** Slide AFK: kéo >=80% mới bật, thả sớm về 0. */
+    static final float AFK_ACTIVATE_THRESHOLD = 0.8f;
+    static boolean afkShouldActivate(float progress) {
+        return progress >= AFK_ACTIVATE_THRESHOLD;
+    }
+    static float afkReleaseProgress(float progress) {
+        return afkShouldActivate(progress) ? 1f : 0f;
+    }
     static float progressFraction(int completed, int total,
             int subCurrent, int subTotal) {
         int pct = progressPercent(completed, total, subCurrent, subTotal);
@@ -923,6 +997,19 @@ final class AegisLogic {
         return !userTouching && releasedAtMs > 0
                 && nowMs - journalStoppedAtMs(releasedAtMs,
                         lastScrollChangeAtMs) >= JOURNAL_SETTLE_MS;
+    }
+
+    /** Mở panel/tab Nhật ký (lần đầu hoặc mở lại): cuộn sẵn tới
+     *  dòng mới nhất, trừ khi người dùng đang xem lịch sử (đang
+     *  chạm/fling, hoặc vuốt lên chưa thả đủ 5 giây). Thả tay đủ
+     *  5 giây thì như quy tắc tự kéo thường: về dòng mới nhất. */
+    static boolean journalScrollToLatestOnOpen(
+            boolean userTouching, long releasedAtMs,
+            long lastScrollChangeAtMs, long nowMs,
+            boolean userScrolledAway, boolean flingActive) {
+        return journalAutoScroll(userTouching, releasedAtMs,
+                lastScrollChangeAtMs, nowMs, userScrolledAway,
+                flingActive);
     }
 
     static long journalResumeDelayMs(long releasedAtMs,
@@ -1021,5 +1108,241 @@ final class AegisLogic {
                 safe(agent), safe(error)})
             b.append(f.length()).append(':').append(f).append('|');
         return b.toString();
+    }
+
+    // ---- 0.9.118 bổ sung: Nhật ký đúng thứ tự + gom dòng trùng ----
+    // Bằng chứng máy thật (mở YouTube): dòng "Kiểm chứng app đã
+    // mở" hiện TRƯỚC dòng mở app và nhiều dòng trùng/rối. Nguyên
+    // nhân khả thi: render theo thứ tự deque/file (load merge,
+    // persist async, heartbeat hai làn main/smallOp xen kẽ) thay
+    // vì seq phát sinh thật; heartbeat cùng pha đổi detail/giây
+    // nên khóa dedupe exact không chặn được dòng lặp hiển thị.
+    /** Một dòng journal cho tầng hiển thị (thuần JVM, test được). */
+    static final class JournalEntry {
+        final int index; final long seq; final long atMs;
+        final String agent; final String state; final String title;
+        final String error; final int step; final int total;
+        final int completed;
+        int repeat = 1; long lastAtMs; int lastIndex;
+        JournalEntry(int index, long seq, long atMs, String agent,
+                String state, String title, String error, int step,
+                int total, int completed) {
+            this.index = index; this.seq = seq; this.atMs = atMs;
+            this.agent = safe(agent); this.state = safe(state);
+            this.title = safe(title); this.error = safe(error);
+            this.step = step; this.total = total;
+            this.completed = completed;
+            this.lastAtMs = atMs; this.lastIndex = index;
+        }
+        /** Khóa gom hiển thị: cùng agent + trạng thái + bước +
+         *  tiêu đề. Detail/giây/sub đổi (heartbeat) vẫn gom và
+         *  lấy bản mới nhất; tiêu đề khác = nội dung khác, không
+         *  gom. Lỗi/terminal không bao giờ gom (không mất sự
+         *  kiện lỗi/đổi pha). */
+        String collapseKey() {
+            if (!error.isEmpty() || "stuck".equals(state)
+                    || "done".equals(state) || "cancelled".equals(state)
+                    || "needs_confirmation".equals(state)
+                    || "idle".equals(state)) return "";
+            StringBuilder b = new StringBuilder();
+            for (String f : new String[]{agent, state, title})
+                b.append(f.length()).append(':').append(f).append('|');
+            return b.append(step).append('/').append(total)
+                    .append('/').append(completed).toString();
+        }
+    }
+    /** Thứ tự hiển thị Nhật ký: seq phát sinh thật tăng dần
+     *  (mở app trước, kiểm chứng sau), atMs + vị trí gốc làm
+     *  khóa phụ ổn định; dòng legacy seq<=0 xếp trước theo atMs.
+     *  Sau đó gom dòng trùng LIÊN TIẾP thành một dòng: repeat =
+     *  số lần, lastAtMs/lastIndex = bản mới nhất (giờ + detail
+     *  hiển thị của bản mới nhất), vị trí giữ ở dòng đầu tiên
+     *  của cụm để không đảo thứ tự logic. Không sửa danh sách
+     *  gốc/eventHistory bền. */
+    static java.util.List<JournalEntry> journalDisplay(
+            java.util.List<JournalEntry> in) {
+        java.util.List<JournalEntry> sorted =
+                new java.util.ArrayList<>(in);
+        sorted.sort((a, b) -> {
+            int ga = a.seq > 0 ? 1 : 0, gb = b.seq > 0 ? 1 : 0;
+            if (ga != gb) return Integer.compare(ga, gb);
+            if (a.seq != b.seq) return Long.compare(a.seq, b.seq);
+            if (a.atMs != b.atMs) return Long.compare(a.atMs, b.atMs);
+            return Integer.compare(a.index, b.index);
+        });
+        java.util.List<JournalEntry> out = new java.util.ArrayList<>();
+        for (JournalEntry e : sorted) {
+            JournalEntry last = out.isEmpty() ? null
+                    : out.get(out.size() - 1);
+            String key = e.collapseKey();
+            if (last != null && !key.isEmpty()
+                    && key.equals(last.collapseKey())) {
+                last.repeat++;
+                if (e.atMs >= last.lastAtMs) {
+                    last.lastAtMs = e.atMs;
+                    last.lastIndex = e.index;
+                }
+            } else {
+                e.repeat = 1; e.lastAtMs = e.atMs;
+                e.lastIndex = e.index;
+                out.add(e);
+            }
+        }
+        return out;
+    }
+
+    // ---- 0.9.118: icon bị hệ thống ẩn ở Tùy chọn nhà phát triển ----
+    // Bằng chứng 0.9.117: cửa sổ APPLICATION_OVERLAY còn attach,
+    // mViewVisibility=VISIBLE nhưng isReadyForDisplay()=false trên
+    // DevelopmentSettings (HyperOS suppress overlay màn hình nhạy
+    // cảm). Không lách chính sách/đổi overlay type: chỉ phát hiện
+    // foreground dev-options để status/bubble/log báo trạng thái
+    // thật (visible=false, systemHidden=true), thoát ra hiện lại.
+    static final String SYSTEM_HIDDEN_REASON_DEV_OPTIONS =
+            "hyperos_dev_options_overlay_suppressed";
+    static final String SYSTEM_HIDDEN_LABEL_VI =
+            "Icon đang bị hệ thống ẩn ở Tùy chọn nhà phát triển";
+    static final String SYSTEM_HIDDEN_DETAIL_VI =
+            "HyperOS không hiển thị lớp phủ ở màn hình này; "
+            + "thoát ra icon sẽ hiện lại";
+    static final String SYSTEM_SHOWN_LABEL_VI =
+            "Icon đã hiện lại sau Tùy chọn nhà phát triển";
+
+    /** Package Cài đặt (com.android.settings, biến thể MIUI/HyperOS
+     *  chứa "settings"). Package khác dù class trùng tên không tính. */
+    static boolean isSettingsPackage(String pkg) {
+        String p = safe(pkg).trim().toLowerCase(java.util.Locale.ROOT);
+        return p.contains("settings");
+    }
+
+    /** Foreground là màn hình Tùy chọn nhà phát triển: package
+     *  Cài đặt + class chứa Development/Developer (vd
+     *  com.android.settings.Settings$DevelopmentSettingsActivity,
+     *  ...development.DevelopmentSettingsDashboardFragment). */
+    static boolean isDevOptionsForeground(String pkg, String className) {
+        if (!isSettingsPackage(pkg)) return false;
+        String c = safe(className).toLowerCase(java.util.Locale.ROOT);
+        return c.contains("development") || c.contains("developer");
+    }
+
+    /** Trạng thái systemHidden kế tiếp theo foreground mới:
+     *  vào dev-options -> ẩn; ra package khác hoặc sang activity
+     *  Cài đặt khác (class chứa Settings/Activity, không phải
+     *  Development/Developer) -> hiện lại; class mơ hồ trong cùng
+     *  Cài đặt (rỗng/Dialog/Popup/Fragment con) -> giữ trạng thái
+     *  cũ, hộp thoại con của dev-options không làm icon nhấp nháy
+     *  báo hiện sai. */
+    static boolean systemHiddenNext(boolean prevHidden, String pkg,
+            String className) {
+        if (isDevOptionsForeground(pkg, className)) return true;
+        if (!isSettingsPackage(pkg)) return false;
+        String c = safe(className).toLowerCase(java.util.Locale.ROOT);
+        if (c.contains("settings") || c.endsWith("activity"))
+            return false;
+        return prevHidden;
+    }
+
+    // ---- 0.9.118: mã lỗi thô -> câu tiếng Việt thân thiện ----
+    // Bubble/panel/journal chỉ hiện câu này; mã thô giữ nguyên ở
+    // status (errorVi/smallOpError/lastError) + audit/log để debug.
+    private static final String[][] FRIENDLY_ERROR_TOKENS = {
+        {"hyperos_dev_options_overlay_suppressed",
+         "icon đang bị hệ thống ẩn ở Tùy chọn nhà phát triển, "
+         + "thoát ra sẽ hiện lại"},
+        {"adb_pairing_required",
+         "cần ghép ADB một lần bằng mã 6 số trong Gỡ lỗi không dây"},
+        {"adb_pair_failed_wrong_code_or_expired",
+         "mã ghép ADB sai hoặc đã hết hạn, nhập mã mới giúp mình"},
+        {"certificateexception",
+         "chứng chỉ ghép ADB không hợp lệ, cần ghép lại một lần "
+         + "bằng mã 6 số"},
+        {"subject class type invalid",
+         "chứng chỉ ghép ADB không hợp lệ, cần ghép lại một lần "
+         + "bằng mã 6 số"},
+        {"freeze_failed",
+         "chưa đóng băng được helper, sẽ thử lại khi điều kiện "
+         + "sẵn sàng"},
+        {"adb_connect_failed",
+         "chưa nối được ADB không dây, kiểm tra Wi-Fi và "
+         + "Gỡ lỗi không dây"},
+        {"adb_shell",
+         "chưa mở được shell ADB, kiểm tra Gỡ lỗi không dây"},
+        {"adb_init_failed",
+         "chưa khởi tạo được ADB nhúng"},
+        {"no_write_secure_settings",
+         "chưa có quyền ghi cài đặt bảo mật nên chưa tự khôi "
+         + "phục được"},
+        {"no_usage_access",
+         "chưa có quyền xem app đang mở nên chưa kiểm chứng "
+         + "được"},
+        {"bank_mode_active",
+         "đang ở app ngân hàng nên Aegis tạm dừng thao tác"},
+        {"wifi_toggle_guard",
+         "đã chặn chạm công tắc Wi-Fi để tránh tự tắt mạng"},
+        {"screenshot_failed",
+         "chưa chụp được màn hình (màn hình bảo mật hoặc đang khóa)"},
+        {"text_not_found", "chưa thấy nội dung cần chạm trên màn hình"},
+        {"no_active_window", "chưa đọc được cửa sổ đang mở"},
+        {"no_editable_node", "chưa thấy ô nhập chữ trên màn hình"},
+        {"probe_failed", "chưa kiểm chứng được trạng thái thật"},
+    };
+
+    /** Chuỗi trông như mã lỗi thô (snake_case, Exception, _failed)
+     *  và không phải câu tiếng Việt có dấu: không hiện thẳng cho
+     *  người dùng. Câu thường (kể cả chứa install_0.9.118) giữ nguyên. */
+    static boolean looksLikeRawErrorCode(String text) {
+        String t = safe(text).trim();
+        if (t.isEmpty()) return false;
+        String lower = t.toLowerCase(java.util.Locale.ROOT);
+        for (String[] pair : FRIENDLY_ERROR_TOKENS)
+            if (lower.contains(pair[0])) return true;
+        if (lower.contains("exception")) return true;
+        // Toàn bộ là một mã snake_case (kèm :chi tiết thô phía sau).
+        return t.matches("[a-z][a-z0-9_]*(:.*)?")
+                && t.contains("_");
+    }
+
+    /** Map mã lỗi thô thành câu tiếng Việt thân thiện cho
+     *  bubble/panel/journal. Câu tiếng Việt thường giữ nguyên;
+     *  mã thô nằm cuối câu thường thì giữ phần đầu + thay đuôi thô
+     *  bằng câu thân thiện; mã thô đứng một mình -> câu thân thiện
+     *  viết hoa đầu câu. Không biết mã -> câu chung, chi tiết thô
+     *  vẫn ở status/log. */
+    static String friendlyErrorVi(String raw) {
+        String t = safe(raw).trim();
+        if (t.isEmpty() || !looksLikeRawErrorCode(t)) return t;
+        String lower = t.toLowerCase(java.util.Locale.ROOT);
+        String friendly = null;
+        int tokenAt = -1;
+        for (String[] pair : FRIENDLY_ERROR_TOKENS) {
+            int at = lower.indexOf(pair[0]);
+            if (at >= 0 && (tokenAt < 0 || at < tokenAt)) {
+                tokenAt = at;
+                friendly = pair[1];
+            }
+        }
+        // freeze_failed:...adb_pairing...: nguyên nhân gốc là ghép
+        // ADB, nói đúng việc người dùng cần làm thay vì freeze chung.
+        if (lower.contains("freeze_failed")
+                && lower.contains("adb_pairing_required"))
+            friendly = "chưa đóng băng được helper vì cần ghép ADB "
+                    + "một lần bằng mã 6 số";
+        if (friendly == null)
+            friendly = "có lỗi kỹ thuật, chi tiết đã ghi lại để "
+                    + "kiểm tra";
+        String prefix = tokenAt > 0
+                ? t.substring(0, tokenAt).trim() : "";
+        // Bỏ dấu nối/nhãn thô ở cuối phần đầu ("... ·", "lỗi:").
+        prefix = prefix.replaceAll("[\\s·:;,-]+$", "");
+        if (prefix.toLowerCase(java.util.Locale.ROOT)
+                .endsWith("lỗi"))
+            prefix = prefix.substring(0, prefix.length() - 3)
+                    .replaceAll("[\\s·:;,-]+$", "");
+        // Phần đầu cũng là mã thô/lặp ý: bỏ, chỉ giữ câu thân thiện.
+        if (prefix.isEmpty() || looksLikeRawErrorCode(prefix)
+                || prefix.length() < 4)
+            return Character.toUpperCase(friendly.charAt(0))
+                    + friendly.substring(1);
+        return prefix + ": " + friendly;
     }
 }

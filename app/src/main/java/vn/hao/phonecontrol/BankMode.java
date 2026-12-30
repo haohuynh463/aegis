@@ -233,6 +233,21 @@ public final class BankMode {
                     .putBoolean(KEY_RESTORE_PENDING, false)
                     .apply();
             StringBuilder err = new StringBuilder();
+            // Ngắt tường minh phiên ADB nhúng/shell TRƯỚC khi tắt
+            // settings dev/ADB: không để shell UID 2000 còn sống
+            // ngầm trong ngân hàng. Fail-safe: disconnect/unbind
+            // lỗi chỉ ghi err, không phá enter (settings + Trợ năng
+            // vẫn tắt tiếp ở dưới).
+            try { AdbShellManager.disconnect(); }
+            catch (Throwable t) {
+                err.append("adb_disconnect_failed:")
+                   .append(t.getClass().getSimpleName()).append(";");
+            }
+            try { NearRootManager.unbind(ctx); }
+            catch (Throwable t) {
+                err.append("near_root_unbind_failed:")
+                   .append(t.getClass().getSimpleName()).append(";");
+            }
             if (writeSecure) {
                 if (!putGlobal(ctx, "adb_wifi_enabled", 0)) err.append("adb_wifi_off_failed;");
                 if (!putGlobal(ctx, Settings.Global.ADB_ENABLED, 0)) err.append("adb_off_failed;");
