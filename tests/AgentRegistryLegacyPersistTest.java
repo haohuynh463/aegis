@@ -97,20 +97,20 @@ public final class AgentRegistryLegacyPersistTest {
                         "Đang điều phối", "Đã giao việc",
                         "Chờ báo cáo", "", 2, 4, 1, 3, 6,
                         t - 400000, t, 0, t - 60000)
-                + rec("Code-Android", "processing", "Sửa registry",
+                + rec("Code-Main", "processing", "Sửa registry",
                         "Đang code", "", "Test", "", 1, 2, 0, 0, 0,
                         t - 100000, t - 5000, 0, t - 100000)
-                + rec("Code-Helper", "done", "Helper xong",
+                + rec("Code-Sup", "done", "Helper xong",
                         "Đã xong", "Xong", "", "", 2, 2, 2, 0, 0,
                         t - 200000, t - 100000, t - 100000,
                         t - 100000)
-                + rec("UI-Panel", "processing", "Panel", "Đang sửa",
+                + rec("UI-Emulator", "processing", "Panel", "Đang sửa",
                         "", "Kiểm", "", 1, 2, 0, 0, 0,
                         t - 50000, t - 10000, 0, t - 50000)
-                + rec("UI-Icon", "done", "Icon xong", "Đã xong",
+                + rec("UI-Device", "done", "Icon xong", "Đã xong",
                         "Xong", "", "", 2, 2, 2, 0, 0,
                         t - 200000, t - 90000, t - 90000, t - 90000)
-                + rec("Debug-Logic", "processing", "Rà logic",
+                + rec("Debug-Emulator", "processing", "Rà logic",
                         "Đang rà", "", "Báo", "", 1, 2, 0, 0, 0,
                         t - 30000, t - 2000, 0, t - 30000)
                 + rec("Debug-Device", "processing", "Kiểm máy",
@@ -139,18 +139,18 @@ public final class AgentRegistryLegacyPersistTest {
             check("đúng Lead+6 theo thứ tự canonical",
                     rows.size() == 7
                     && "Lead".equals(rows.get(0).agent)
-                    && "Code-Android".equals(rows.get(1).agent)
-                    && "Code-Helper".equals(rows.get(2).agent)
-                    && "UI-Panel".equals(rows.get(3).agent)
-                    && "UI-Icon".equals(rows.get(4).agent)
-                    && "Debug-Logic".equals(rows.get(5).agent)
+                    && "Code-Main".equals(rows.get(1).agent)
+                    && "Code-Sup".equals(rows.get(2).agent)
+                    && "UI-Emulator".equals(rows.get(3).agent)
+                    && "UI-Device".equals(rows.get(4).agent)
+                    && "Debug-Emulator".equals(rows.get(5).agent)
                     && "Debug-Device".equals(rows.get(6).agent));
-            check("legacy không đoán sang Debug-Logic/Device",
+            check("legacy không đoán sang Debug-Emulator/Device",
                     "Rà logic".equals(
-                            row(rows, "Debug-Logic").title)
+                            row(rows, "Debug-Emulator").title)
                     && "Kiểm máy".equals(
                             row(rows, "Debug-Device").title)
-                    && row(rows, "Debug-Logic").error.isEmpty());
+                    && row(rows, "Debug-Emulator").error.isEmpty());
             check("Lead giữ dữ kiện cũ + active realtime sau cài",
                     row(rows, "Lead").active
                     && row(rows, "Lead").percent == 38
@@ -165,7 +165,7 @@ public final class AgentRegistryLegacyPersistTest {
                     && !hasRecordLine(cleaned, "Build")
                     && !hasRecordLine(cleaned, "Code")
                     && !hasRecordLine(cleaned, "UI")
-                    && hasRecordLine(cleaned, "Debug-Logic")
+                    && hasRecordLine(cleaned, "Debug-Emulator")
                     && hasRecordLine(cleaned, "Lead"));
             writeAtomic(v2, cleaned);
             AgentRegistry secondInstall = new AgentRegistry();
@@ -233,14 +233,14 @@ public final class AgentRegistryLegacyPersistTest {
                     leadIn && !legacyIn && migrated.size() == 1
                     && migrated.snapshotCanonical(t).size() == 7
                     && migrated.rowFor("Lead", t).active
-                    && !migrated.rowFor("Code-Android", t).hasData
-                    && !migrated.rowFor("UI-Panel", t).hasData
-                    && !migrated.rowFor("Debug-Logic", t).hasData);
+                    && !migrated.rowFor("Code-Main", t).hasData
+                    && !migrated.rowFor("UI-Emulator", t).hasData
+                    && !migrated.rowFor("Debug-Emulator", t).hasData);
 
             // Record canonical trùng biến thể tên trong file:
             // bản lastSeen mới thắng bất kể thứ tự trong file.
             String dupNewFirst = "AEGIS-AGENTS\t2\n"
-                + rec("Code-Android", "processing", "Mới",
+                + rec("Code-Main", "processing", "Mới",
                         "Đang mới", "", "Tiếp", "", 2, 2, 1, 0, 0,
                         t - 100000, t, 0, t)
                 + rec("code android", "processing", "Cũ",
@@ -249,7 +249,7 @@ public final class AgentRegistryLegacyPersistTest {
             AgentRegistry dup = new AgentRegistry();
             dup.restore(dupNewFirst);
             check("trùng biến thể tên: bản mới thắng, cũ bị bỏ",
-                    "Mới".equals(dup.rowFor("Code-Android", t).title)
+                    "Mới".equals(dup.rowFor("Code-Main", t).title)
                     && dup.size() == 1);
         } finally {
             Files.deleteIfExists(v2.toPath());
