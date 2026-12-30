@@ -92,9 +92,35 @@ adb_t shell input tap "$PX" "$PY"
 sleep 5
 adb_t shell pidof "$PKG" >/dev/null || fail "process chết sau Bật AI"
 adb_t exec-out screencap -p > "$OUT/02-ai-on.png"
+# Bật thật chưa: dump phải thấy nút Tắt AI (tap hụt do cuộn
+# checklist thì chạm lại theo bounds mới, tối đa 3 lần).
+AI_ON=0
+for attempt in 1 2 3; do
+  adb_t shell uiautomator dump /sdcard/window_dump.xml >/dev/null 2>&1 || true
+  adb_t pull /sdcard/window_dump.xml "$OUT/02-ai-on.xml" >/dev/null 2>&1 || true
+  if grep -q 'text="Tắt AI"' "$OUT/02-ai-on.xml" 2>/dev/null; then
+    AI_ON=1; break
+  fi
+  python3 - "$OUT/02-ai-on.xml" <<'PY' > "$OUT/tap-power.txt" || break
+import re, sys
+xml = open(sys.argv[1], encoding="utf-8").read()
+for m in re.finditer(r'text="Bật AI"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml):
+    x1, y1, x2, y2 = map(int, m.groups())
+    print((x1 + x2) // 2, (y1 + y2) // 2)
+    break
+else:
+    sys.exit(1)
+PY
+  read -r PX PY < "$OUT/tap-power.txt"
+  adb_t shell input tap "$PX" "$PY"
+  sleep 5
+done
+[ "$AI_ON" = "1" ] || fail "tap Bật AI không bật được AI (không thấy Tắt AI trong dump)"
 
-# Token qua adb root (google_apis cho root); không in token ra log.
-adb_t root >/dev/null || true
+# Token qua adb root (google_apis cho root) hoặc run-as;
+# không in token ra log, chỉ ghi kết quả root/id chẩn đoán.
+adb_t root > "$OUT/adb-root.log" 2>&1 || true
+cat "$OUT/adb-root.log" || true
 adb_t wait-for-device
 for i in $(seq 1 60); do
   [ "$(adb_t shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
@@ -103,12 +129,18 @@ done
 echo "boot_completed=$(adb_t shell getprop sys.boot_completed 2>/dev/null || true)"
 TOKEN=""
 for i in $(seq 1 30); do
-  TOKEN="$(adb_t shell cat "/data/data/$PKG/shared_prefs/phone_control.xml" 2>/dev/null \
-    | grep -oE '[0-9a-f]{48}' | head -1 || true)"
+  TOKEN="$(adb_t shell cat "/data/data/$PKG/shared_prefs/phone_control.xml" 2>/dev/null | grep -oE '[0-9a-f]{48}' | head -1 || true)"
+  [ -n "$TOKEN" ] || TOKEN="$(adb_t shell run-as "$PKG" cat shared_prefs/phone_control.xml 2>/dev/null | grep -oE '[0-9a-f]{48}' | head -1 || true)"
   [ -n "$TOKEN" ] && break
   sleep 2
 done
-[ -n "$TOKEN" ] || fail "không lấy được token qua adb root"
+if [ -z "$TOKEN" ]; then
+  adb_t shell id > "$OUT/adb-id.txt" 2>&1 || true
+  adb_t shell ls "/data/data/$PKG/shared_prefs/" > "$OUT/prefs-ls.txt" 2>&1 || true
+  adb_t shell run-as "$PKG" ls shared_prefs/ >> "$OUT/prefs-ls.txt" 2>&1 || true
+  cat "$OUT/adb-id.txt" "$OUT/prefs-ls.txt" || true
+  fail "không lấy được token qua adb root/run-as (xem adb-root.log/prefs-ls.txt)"
+fi
 adb_t forward tcp:8765 tcp:8765 >/dev/null
 
 # Toàn bộ assert HTTP/status/tap tab bằng python có deadline riêng.
