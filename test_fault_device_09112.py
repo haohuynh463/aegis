@@ -424,25 +424,23 @@ check("19 giữ icon: long-press idle 600ms chỉ khi chưa kéo, MOVE quá "
       and "activateIdle(base)" in drag)
 
 
-# ---------- 21-27. Panel Danh sách AI mở + emit + registry cài đè ----------
-# Ca máy thật (coordinator giao đầu mối sau cổng logic): quay video
-# panel Danh sách AI ĐANG MỞ, emit chuỗi agent/bước/%/lỗi, đối chiếu
-# icon + Nhật ký theo mốc giây, không đóng/mở panel; cài đè xong
-# registry còn nguyên. Logic dưới đây ép các điểm máy quay được.
+# ---------- 21-27. Bỏ Danh sách AI khỏi UI + registry nội bộ ----------
+# Hào chốt 30/12/2026: panel chỉ Nhật ký|Helper, không tab/thẻ
+# agents; registry nội bộ vẫn cập nhật/bền cho bubble/status,
+# bubble hiện AI thao tác máy + Đang làm/Sắp làm.
 note = sl(FB, "static synchronized void noteAgentProgress(Context ctx, String agent,\n            String state",
           "private static boolean persistAgents")
 lead = sl(FB, "public static synchronized String leadProgressChecked",
           "public static void simulateForTest")
-render = sl(FB, "private static void renderAgentCards()",
-            "private static void refreshHelperPanel")
-check("21 Danh sách AI cập nhật ngay: noteAgentProgress post render khi "
-      "panel agents đang mở + refresh 2s tick giây + giữ scrollY",
-      'if (expanded && "agents".equals(panelPage))' in note
-      and "main.post(() -> renderAgentCards())" in note
-      and 'else if ("agents".equals(panelPage)) renderAgentCards();' in FB
-      and ("main.postDelayed(this, 2000)" in FB
-           or "main.postDelayed(this, 1000)" in FB)
-      and "keepScrollY" in render and "scrollTo(0, keepScrollY)" in render)
+render = FB  # bubble/journal render (không còn thẻ Danh sách AI)
+check("21 không Danh sách AI UI: không tab/thẻ/tick agents, "
+      "registry nội bộ + bubble Đang/Sắp còn nguyên",
+      "agentsTab" not in FB and "renderAgentCards" not in FB
+      and "agentsTick" not in FB
+      and '.put("panelTabs", new org.json.JSONArray().put("Nhật ký").put("Helper"))' in FB
+      and "agentsRegistry.update" in note and "persistAgents(ctx)" in note
+      and '"Đang làm: "' in FB and '"Sắp làm: "' in FB
+      and '"Thao tác máy: " + smallOpAgent' in FB)
 
 
 def accept_main(cur_agent, cur_step, cur_completed, total, age_ms,

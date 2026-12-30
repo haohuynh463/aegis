@@ -319,3 +319,17 @@ Lead + Code2 (Android/icon/panel; helper/AI/playbook), UI2 (màn hình chính/b�
   600s exit 2 Lead ngắt nhịp), quy tắc diffstat xóa >200 dòng dừng rà,
   grep symbol chính + kích thước file trước push. Kế hoạch tốc độ:
   prompts/speed-optimization.md.
+
+- 30/12/2026 Hai icon lúc Bật (14:21, 0.9.116): ensureVisible thấy root
+  vừa addView chưa kịp isAttachedToWindow (attach bất đồng bộ) tưởng rớt
+  cửa sổ, null tham chiếu + attach root/bubble thứ hai (FLOATING_ON hai
+  lần cách 16ms, attachCount=2/detachCount=1). Canonical: attachPending
+  grace 3s + OnAttachStateChangeListener xóa pending đúng root; root rớt
+  thật đi qua detach() ẩn/gỡ cả root+bubble, orphan giữ tham chiếu quét
+  tiếp (sweepOrphan), không null root/bubble trực tiếp. Bubble che
+  checklist do degraded/error lặp emit retrying mỗi ~2s xen helper_on:
+  Bootstrap mark dedupe cả degraded/error cùng state+detail.
+- 30/12/2026 Danh sách AI tất cả off sai: AGENT_ACTIVE_MS 45s ngắn hơn
+  checkpoint 5 phút/bước build dài; nâng 360s (5 phút + grace). Dòng
+  "Dữ kiện cũ" phải khung riêng hổ phách tách khối Đang làm, không ghi
+  đè chữ trong khung Đang làm.

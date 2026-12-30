@@ -132,7 +132,12 @@ public final class BootstrapManager {
         Component comp = c(id);
         if (state.equals(comp.state) && detailVi.equals(comp.detailVi)
                 && ("ready".equals(state) || "off".equals(state)
-                        || "not_needed".equals(state))) {
+                        || "not_needed".equals(state)
+                        || "degraded".equals(state)
+                        || "error".equals(state))) {
+            // degraded/error lặp cùng detail (Termux retry mỗi ~2s)
+            // không emit retrying lại: bubble không hiện lại liên
+            // tục che checklist, journal không lặp dòng (14:21).
             comp.updatedAtMs = System.currentTimeMillis();
             return;
         }

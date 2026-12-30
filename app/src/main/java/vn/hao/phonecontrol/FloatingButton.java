@@ -57,12 +57,49 @@ public final class FloatingButton {
     private static View panelDivider;
     private static FrameLayout inputRowView;
     private static WindowManager.LayoutParams bubbleParams;
+    // Chiều cao nội dung bubble (body) tách khỏi chiều cao cửa sổ
+    // WM: cửa sổ không co khi đang hiện (shrink 200->132 làm frame
+    // WM rỗng global=False, Debug FAIL 05-done PR#6), body giữ
+    // đúng bubbleH; diag bubbleContentHeight đối chiếu 2 giá trị.
+    private static volatile int bubbleContentHeight = 0;
+    private static String bubbleChildrenDockSide = "";
+    // Hình học bubble ĐÓNG BĂNG trong một lần hiện (Debug FAIL
+    // 05-done PR#6 head 0a61f2e: frame WM rỗng loc[0,0] dù
+    // params[28,170]): đã position ở GONE->VISIBLE với dock này
+    // thì positionBubbleWindow chỉ invalidate, không
+    // updateViewLayout/setLayoutParams body/Y/height nữa. Chỉ
+    // resize lại khi ẩn->hiện (reset ở nhánh !show) hoặc dock đổi.
+    private static String bubbleFrozenDockSide = "";
     private static volatile String dockSide = "right";
     private static volatile int savedIconY = -1;
     private static volatile boolean bubbleAutoHidden = false;
+    // Ẩn chủ động (panel/kéo/idle/confirmation) tách khỏi tự ẩn
+    // hết cửa sổ: intent/probe chỉ bị chặn bởi userHidden, fade
+    // end-action đặt autoHidden không giết ý định đang hiện
+    // (emulator FAIL 05-done PR#6).
+    private static volatile boolean bubbleUserHidden = false;
     private static volatile long bubbleShownAtMs = 0;
     private static volatile long bubbleHideAtMs = 0;
     private static volatile long bubbleGeneration = 0;
+    // Bubble self-heal (Debug-Emulator FAIL 0.9.117): lỗi addView/
+    // updateViewLayout bubble không còn nuốt im lặng; ý định hiện
+    // (intent) tách khỏi generation fade để gia hạn cửa sổ khi
+    // re-add/reattach mà self-heal vẫn chỉ thử đúng 1 lần/intent.
+    private static volatile String lastBubbleAttachError = "";
+    private static volatile int bubbleSelfHealCount = 0;
+    private static volatile String lastBubbleSelfHealAction = "";
+    private static volatile long bubbleIntentId = 0;
+    private static volatile long bubbleHealedIntentId = -1;
+    private static volatile long bubbleAttachPendingSinceMs = 0;
+    private static volatile long bubbleDetachIntentAtMs = 0;
+    private static volatile long lastBubbleRepairAttemptMs = 0;
+    // Repair tối đa 1 lượt/intent (Debug FAIL BadToken re-add
+    // head ee6cc9ba PR#6): stage 0 chưa sửa, stage>=1 đã tiêu
+    // lượt duy nhất (relayout/re-add/remove-readd sau lỗi, hoặc
+    // owner_stale_full_reattach khi Trợ năng sống null). Intent
+    // mới hoặc bubble really-visible trở lại thì reset stage 0.
+    private static volatile long bubbleRepairIntentId = -1;
+    private static volatile int bubbleRepairStage = 0;
     private static final long BUBBLE_SHOW_MS = 3500;
     private static final long BUBBLE_FADE_MS = 600;
     // Thời gian hiện bubble của lần hiện hiện tại: done 4,5s giữ
@@ -75,6 +112,9 @@ public final class FloatingButton {
     // Khối "Sắp làm" riêng, nền/chữ mờ hơn khối "Đang làm"
     // (detailText) để mắt tách hai khối ngay, không rối 3 dòng.
     private static TextView detailNext;
+    // Khung "Dữ kiện cũ" riêng, tách hẳn khối Đang làm (Hào
+    // 30/12/2026): dòng stale không nằm chung khung việc đang làm.
+    private static TextView detailStale;
     private static TextView detailMeta;
     private static EditText input;
     private static TextView status;
@@ -94,10 +134,10 @@ public final class FloatingButton {
     private static FrameLayout panelPageFrame;
     private static Button journalTab;
     private static Button helperTab;
-    private static Button agentsTab;
-    private static LinearLayout agentsList;
-    private static ScrollView agentsScroll;
-    private static volatile String panelPage = "journal"; // journal|helper|agents
+    // Hào chốt 30/12/2026: BỎ Danh sách AI khỏi giao diện.
+    // Panel chỉ Nhật ký | Helper; registry giữ nội bộ cho
+    // bubble/status, AI thao tác máy + Đang/Sắp ở bubble.
+    private static volatile String panelPage = "journal"; // journal|helper
     // Panel xem lúc AI thao tác: co gọn tự động khi phoneOp, kéo tiêu
     // đề di chuyển, chạm tiêu đề thu nhỏ/mở; ngoài panel cảm ứng
     // xuyên qua (cửa sổ chỉ bằng panel + NOT_TOUCH_MODAL), mở panel
@@ -173,23 +213,6 @@ public final class FloatingButton {
             main.postDelayed(this, 2000);
         }
     };
-    // Tick 1 giây CHỈ khi panel mở + đang xem tab Danh sách AI:
-    // giây pha/tổng chạy thật, agent mất tín hiệu tự chuyển mục
-    // Đang off không cần đóng/mở panel; đóng panel/đổi tab dừng
-    // tick (tiết kiệm pin). Event progress render ngay qua
-    // noteAgentProgress, không chờ tick.
-    private static final Runnable agentsTick = new Runnable() {
-        @Override public void run() {
-            if (!expanded || !"agents".equals(panelPage)) return;
-            renderAgentCards();
-            main.postDelayed(this, 1000);
-        }
-    };
-    private static void restartAgentsTick() {
-        main.removeCallbacks(agentsTick);
-        if (expanded && "agents".equals(panelPage))
-            main.postDelayed(agentsTick, 1000);
-    }
     private static volatile int imeBottomPx = 0;
     private static TextView statusIcon;
     private static TextView statusElapsed;
@@ -201,8 +224,31 @@ public final class FloatingButton {
     // Root cũ gỡ không hết (WindowManager owner đổi): giữ tham chiếu
     // mồ côi, attach mới phải gỡ xong mới được tạo icon thứ hai.
     private static View orphanRoot = null;
+    private static View orphanBubbleRoot = null;
+    // Mốc addView root gần nhất: WindowManager gắn cửa sổ bất đồng
+    // bộ, root vừa addView có thể chưa isAttachedToWindow trong vài
+    // chục ms. ensureVisible trong cửa sổ này mà tưởng root rớt rồi
+    // null + attach root thứ hai là sinh 2 icon/2 bubble (đo thật
+    // 14:21 30/12/2026: FLOATING_ON hai lần cách nhau 16ms lúc Bật).
+    private static volatile long attachPendingSinceMs = 0;
+    private static volatile long lastOwnerSwitchMs = 0;
     private static volatile int detachCount = 0;
     private static volatile boolean attachCounted = false;
+    // 0.9.118: HyperOS suppress APPLICATION_OVERLAY ở Tùy chọn nhà
+    // phát triển (isReadyForDisplay=false, cửa sổ còn attach):
+    // systemHidden là trạng thái thật cho status/bubble/log,
+    // visible=false khi đang bị hệ thống ẩn. Không đổi overlay
+    // type/lách chính sách; thoát dev-options tự hiện lại + emit.
+    private static volatile boolean systemHidden = false;
+    private static volatile String systemHiddenReason = "";
+    private static volatile long systemHiddenSinceMs = 0;
+    private static volatile long systemHiddenCount = 0;
+    private static volatile String foregroundPackageNow = "";
+    private static volatile String foregroundClassNow = "";
+    // Snapshot chữ bubble lần hiện gần nhất cho status: bubble ẩn
+    // thì chữ trên view đã dọn sạch (chống chữ ma), status vẫn
+    // còn bằng chứng nội dung vừa hiện.
+    private static volatile String lastBubbleTextSnapshot = "";
     private static volatile int hideForCommandCount = 0;
     private static volatile int captureHideDepth = 0;
     private static volatile long hiddenSinceMs = 0;
@@ -435,6 +481,9 @@ public final class FloatingButton {
                     lastHeartbeatRestoreMs = now;
                     restoreIconVisibility(appContext);
                 }
+                // done giữ 4,5s: probe bubble mỗi nhịp 1 giây,
+                // bubble rớt giữa done tự sửa không chờ pha kế.
+                if ("done".equals(state)) probeBubbleWindow();
                 main.postDelayed(this, AegisLogic
                         .heartbeatIntervalMs(false, false, state));
                 return;
@@ -490,8 +539,64 @@ public final class FloatingButton {
         main.post(FloatingButton::detach);
     }
     public static boolean isVisible() {
+        // systemHidden: hệ thống không hiển thị cửa sổ dù root
+        // VISIBLE+attached (dev-options) -> báo false thật.
         return root != null && root.getVisibility() == View.VISIBLE
-                && root.isAttachedToWindow() && !hiddenForCommand;
+                && root.isAttachedToWindow() && !hiddenForCommand
+                && !systemHidden;
+    }
+    public static boolean isSystemHidden() { return systemHidden; }
+    /** Foreground window thật từ AccessibilityEvent
+     *  TYPE_WINDOW_STATE_CHANGED (package + class activity).
+     *  Vào dev-options: ghi log/journal rõ bị hệ thống ẩn (bubble
+     *  không hiện được vì chính hệ thống suppress), status
+     *  visible=false/systemHidden=true. Thoát ra: icon hiện lại
+     *  + bubble/journal emit trạng thái. Chỉ chuyển trạng thái
+     *  mới emit, không spam mỗi event. */
+    public static synchronized void noteForegroundWindow(
+            Context ctx, String pkg, String className) {
+        String p = pkg == null ? "" : pkg.trim();
+        String c = className == null ? "" : className.trim();
+        if (!p.isEmpty()) foregroundPackageNow = p;
+        if (!c.isEmpty()) foregroundClassNow = c;
+        if (p.isEmpty()) return;
+        boolean next = AegisLogic.systemHiddenNext(
+                systemHidden, p, c);
+        if (next == systemHidden) return;
+        Context base = ctx != null ? ctx : appContext;
+        if (next) {
+            systemHidden = true;
+            systemHiddenReason =
+                    AegisLogic.SYSTEM_HIDDEN_REASON_DEV_OPTIONS;
+            systemHiddenSinceMs = System.currentTimeMillis();
+            systemHiddenCount++;
+            if (base != null) AppState.audit(base,
+                    "ICON_SYSTEM_HIDDEN",
+                    systemHiddenReason + " pkg=" + p
+                            + " class=" + c);
+            // Journal/log ghi rõ; bubble bị hệ thống suppress nên
+            // không hứa hiện được ở màn hình này.
+            smallOp(base, AegisLogic.SYSTEM_HIDDEN_LABEL_VI,
+                    AegisLogic.SYSTEM_HIDDEN_DETAIL_VI,
+                    false, 0, "Aegis", systemHiddenReason);
+            main.post(FloatingButton::updateDetailBubble);
+        } else {
+            long hiddenForMs = systemHiddenSinceMs > 0
+                    ? System.currentTimeMillis()
+                            - systemHiddenSinceMs : 0;
+            systemHidden = false;
+            systemHiddenReason = "";
+            systemHiddenSinceMs = 0;
+            if (base != null) AppState.audit(base,
+                    "ICON_SYSTEM_SHOWN",
+                    "pkg=" + p + " class=" + c
+                            + " hiddenForMs=" + hiddenForMs);
+            // Hiện lại thật + emit bubble/journal trạng thái.
+            restoreIconVisibility(base);
+            smallOp(base, AegisLogic.SYSTEM_SHOWN_LABEL_VI,
+                    "Icon/bubble đã hiện lại, tiếp tục báo tiến trình",
+                    false, 0, "Aegis", "");
+        }
     }
     /** Mọi sự kiện pha/thao tác nhỏ/lane máy/áp pha lên icon đều
      *  tự khôi phục root VISIBLE/reattach khi AI bật: done->idle
@@ -501,6 +606,10 @@ public final class FloatingButton {
      *  (captureHideDepth>0 chưa quá 5 giây; quá hạn watchdog
      *  trong ensureVisible tự hiện lại). */
     private static void restoreIconVisibility(Context ctx) {
+        // Đang bị hệ thống ẩn ở dev-options: không reattach/churn
+        // chống chính sách hệ thống; thoát ra noteForegroundWindow
+        // tự khôi phục + emit.
+        if (systemHidden) return;
         Context c = ctx != null ? ctx : appContext;
         if (c == null) return;
         boolean bank = false;
@@ -525,6 +634,11 @@ public final class FloatingButton {
     public static void ensureVisible(Context ctx) {
         appContext = ctx.getApplicationContext();
         main.post(() -> {
+            if (systemHidden) {
+                lastEnsureAction =
+                        "system_hidden_dev_options_no_reattach";
+                return;
+            }
             if (!LocalAgent.enabled || BankMode.isActive(appContext)
                     || AppState.idleActive) return;
             if (hiddenForCommand) {
@@ -543,19 +657,45 @@ public final class FloatingButton {
                     root.setVisibility(View.VISIBLE); root.setAlpha(1f);
                 }
                 updateDetailBubble();
+                probeBubbleWindow();
                 return;
             }
             if (root == null) { attach(appContext); return; }
-            // MỘT icon duy nhất: root còn attached thì giữ nguyên
-            // bất kể owner/type đổi; detach+attach lại là đường sinh
-            // icon trùng khi removeView không hết (đo thật 09:34
-            // ba icon). Chỉ attach lại khi root thật sự rớt cửa sổ.
-            if (root.isAttachedToWindow()) {
+            // Root vừa addView chưa kịp attached (attach bất đồng bộ):
+            // tuyệt đối không null/attach thêm trong grace 3 giây,
+            // đó là đường sinh icon thứ hai lúc Bật (14:21 30/12).
+            if (!root.isAttachedToWindow()
+                    && attachPendingSinceMs > 0
+                    && System.currentTimeMillis() - attachPendingSinceMs
+                            < 3000) {
+                lastEnsureAction = "attach_pending_keep_root";
+                probeBubbleWindow();
+                return;
+            }
+            // Đang mở panel/thao tác máy/pha animated: hoãn đổi
+            // owner/type overlay (detach+attach làm panel sập/bubble
+            // mất giữa chừng, emulator 09-panel/07-processing fail);
+            // về idle/done ensure sau mới đổi.
+            if (root.isAttachedToWindow()
+                    && (expanded || phoneOpActive
+                            || !"idle".equals(state)
+                            || System.currentTimeMillis()
+                                    - lastProgressMs < 10000
+                            || System.currentTimeMillis()
+                                    - lastOwnerSwitchMs < 10000
+                            || !(AppState.accessibility != null
+                            && (attachOwner != AppState.accessibility
+                            || overlayType != WindowManager.LayoutParams
+                                    .TYPE_ACCESSIBILITY_OVERLAY)))) {
                 if (root.getVisibility() != View.VISIBLE) {
                     root.setVisibility(View.VISIBLE);
                     root.setAlpha(1f);
                 }
                 lastEnsureAction = "single_icon_keep_attached_root";
+                // Root ổn không có nghĩa bubble ổn: probe bubble
+                // ngay tại nhánh giữ root (pha processing/done),
+                // không chờ hết cửa sổ bubble mới phát hiện rớt.
+                probeBubbleWindow();
                 return;
             }
             if (AppState.accessibility != null && attachOwner != AppState.accessibility) {
@@ -564,6 +704,7 @@ public final class FloatingButton {
                 // 29/12/2026: status visible, dumpsys không có cửa sổ, icon
                 // mất ở Hail/home/Termux). Gắn lại bằng service hiện tại.
                 lastEnsureAction = "reattach_accessibility_owner_changed";
+                lastOwnerSwitchMs = System.currentTimeMillis();
                 detach();
                 attach(appContext);
                 return;
@@ -574,14 +715,18 @@ public final class FloatingButton {
                 // và rơi vào application overlay (HyperOS ẩn trong Cài đặt).
                 // Watchdog đổi lại sang accessibility overlay ngay khi nối.
                 lastEnsureAction = "switch_to_accessibility_overlay";
+                lastOwnerSwitchMs = System.currentTimeMillis();
                 detach();
                 attach(appContext);
                 return;
             }
             if (!root.isAttachedToWindow()) {
-                // Root cũ không còn gắn cửa sổ: bỏ tham chiếu và gắn lại sạch.
-                if (attachCounted) { detachCount++; attachCounted = false; }
-                root = null; circle = null; panel = null; params = null; bubbleRoot = null; bubbleParams = null;
+                // Root cũ rớt cửa sổ thật (quá grace attach): đi qua
+                // detach() để ẩn + gỡ cả root lẫn bubble và giữ
+                // orphan quét tiếp; null tham chiếu trực tiếp bỏ
+                // cửa sổ cũ còn sống thành icon/bubble thứ hai.
+                lastEnsureAction = "reattach_detached_root_via_detach";
+                detach();
                 attach(appContext);
                 return;
             }
@@ -612,6 +757,7 @@ public final class FloatingButton {
                     lastEnsureAction = "stable_noop";
                 }
             }
+            probeBubbleWindow();
         });
     }
     public static String state() { return state; }
@@ -621,7 +767,8 @@ public final class FloatingButton {
      *  Detach/hide/root mất -> [-1,-1,-1,-1]. */
     private static int[] mainVisualBoundsNow() {
         if (root == null || params == null || circle == null
-                || hiddenForCommand || appContext == null
+                || hiddenForCommand || systemHidden
+                || appContext == null
                 || root.getVisibility() != View.VISIBLE
                 || !root.isAttachedToWindow() || root.getAlpha() <= 0f
                 || circle.getWidth() <= 0 || circle.getHeight() <= 0)
@@ -678,7 +825,7 @@ public final class FloatingButton {
                 v.getVisibility() == View.VISIBLE,
                 ancestorsVisible(v), v.isAttachedToWindow(),
                 v.getWidth(), v.getHeight(), alphaChainVisible(v),
-                hiddenForCommand, v.isEnabled(),
+                hiddenForCommand || systemHidden, v.isEnabled(),
                 globalVisibleRect(v) != null);
     }
     private static org.json.JSONArray viewBoundsJson(View v) {
@@ -724,6 +871,19 @@ public final class FloatingButton {
         return a.put(r.left + dx).put(r.top + dy)
                 .put(r.right + dx).put(r.bottom + dy);
     }
+    private static org.json.JSONArray bubbleLocationJson() {
+        org.json.JSONArray a = new org.json.JSONArray();
+        if (bubbleRoot == null) return a.put(-1).put(-1);
+        int[] loc = new int[2];
+        bubbleRoot.getLocationOnScreen(loc);
+        return a.put(loc[0]).put(loc[1]);
+    }
+    private static org.json.JSONArray bubbleGlobalRectJson() {
+        org.json.JSONArray a = new org.json.JSONArray();
+        android.graphics.Rect r = globalVisibleRect(bubbleRoot);
+        if (r == null) return a.put(-1).put(-1).put(-1).put(-1);
+        return a.put(r.left).put(r.top).put(r.right).put(r.bottom);
+    }
     public static JSONObject statusJson() throws Exception {
         long now = System.currentTimeMillis();
         int[] loc = new int[2];
@@ -731,6 +891,13 @@ public final class FloatingButton {
         int[] mainBounds = mainVisualBoundsNow();
         ensureJournalLoaded(appContext);
         return new JSONObject().put("visible", isVisible())
+            .put("systemHidden", systemHidden)
+            .put("systemHiddenReason", systemHiddenReason)
+            .put("systemHiddenSinceMs", systemHiddenSinceMs)
+            .put("systemHiddenCount", systemHiddenCount)
+            .put("systemHiddenLabelVi", systemHidden
+                    ? AegisLogic.SYSTEM_HIDDEN_LABEL_VI : "")
+            .put("foregroundClass", foregroundClassNow)
             .put("rootAttached", root != null && root.isAttachedToWindow())
             .put("rootVisibility", root == null ? "null"
                     : root.getVisibility() == View.VISIBLE ? "VISIBLE"
@@ -746,10 +913,18 @@ public final class FloatingButton {
             .put("paramsX", params == null ? -1 : params.x)
             .put("paramsY", params == null ? -1 : params.y)
             .put("savedIconY", savedIconY)
-            .put("foregroundPackage", appContext == null ? LocalAgent.lastPackage : BankMode.lastForeground(appContext))
+            .put("foregroundPackage", !foregroundPackageNow.isEmpty()
+                    ? foregroundPackageNow
+                    : appContext == null ? LocalAgent.lastPackage
+                    : BankMode.lastForeground(appContext))
             .put("lastAttachError", lastAttachError)
             .put("attachCount", attachCount)
             .put("detachCount", detachCount)
+            .put("attachPending", attachPendingSinceMs > 0)
+            .put("orphanRootAttached", orphanRoot != null
+                    && orphanRoot.isAttachedToWindow())
+            .put("orphanBubbleAttached", orphanBubbleRoot != null
+                    && orphanBubbleRoot.isAttachedToWindow())
             .put("hideForCommandCount", hideForCommandCount)
             .put("captureHideDepth", captureHideDepth)
             .put("hiddenForCommand", hiddenForCommand)
@@ -782,6 +957,8 @@ public final class FloatingButton {
             .put("smallOpDetail", smallOpDetail)
             .put("smallOpAgent", smallOpAgent)
             .put("smallOpError", smallOpError)
+            .put("smallOpErrorVi",
+                    AegisLogic.friendlyErrorVi(smallOpError))
             .put("smallOpAtMs", smallOpAtMs)
             .put("smallOpClearedOnTerminalCount",
                     smallOpClearedOnTerminalCount)
@@ -820,22 +997,56 @@ public final class FloatingButton {
             .put("completedSteps", completedSteps)
             .put("progressPercent", AegisLogic.progressPercent(completedSteps, executionStepTotal, executionSubCurrent, executionSubTotal))
             .put("detailVi", detailLabel).put("waitForVi", waitForLabel)
-            .put("errorVi", errorLabel).put("eventSeq", eventSeq)
+            .put("errorVi", errorLabel)
+            .put("errorFriendlyVi",
+                    AegisLogic.friendlyErrorVi(errorLabel))
+            .put("eventSeq", eventSeq)
             .put("requestElapsedMs", requestStartedMs > 0 ? now - requestStartedMs : 0)
             .put("phaseElapsedMs", now - phaseResetMs)
             .put("relayReconnectedMs", relayReconnectedMs)
             .put("detailBubbleVisible", viewReallyVisible(bubbleRoot, false))
             .put("detailBubbleRemoved", false)
-            .put("detailBubbleText", detailTitle == null ? "" : String.valueOf(detailTitle.getText()) + " | " + String.valueOf(detailText.getText()) + " | " + String.valueOf(detailMeta.getText()))
+            .put("detailBubbleText", lastBubbleTextSnapshot)
             .put("detailInExpandedPanel", true)
             .put("dockSide", dockSide)
             .put("bubbleSide", "right".equals(dockSide) ? "left_of_icon" : "right_of_icon")
             .put("bubbleArrowDirection", "right".equals(dockSide) ? "right" : "left")
             .put("bubbleAutoHidden", bubbleAutoHidden)
+            .put("bubbleUserHidden", bubbleUserHidden)
+            .put("bubbleIntentId", bubbleIntentId)
+            .put("bubbleGeneration", bubbleGeneration)
+            .put("bubbleRootAttached", bubbleRoot != null
+                    && bubbleRoot.isAttachedToWindow())
+            .put("bubbleRootVisibility", bubbleRoot == null ? -1
+                    : bubbleRoot.getVisibility())
+            .put("bubbleRootAlpha", bubbleRoot == null ? -1
+                    : (double) bubbleRoot.getAlpha())
             .put("bubblePinnedAnimated", false)
             .put("bubbleBounds", viewBoundsJson(bubbleRoot, false, bubbleRoot))
+            .put("bubbleRootWidth", bubbleRoot == null ? -1 : bubbleRoot.getWidth())
+            .put("bubbleRootHeight", bubbleRoot == null ? -1 : bubbleRoot.getHeight())
+            .put("bubbleRootEnabled", bubbleRoot != null && bubbleRoot.isEnabled())
+            .put("bubbleGlobalVisible", globalVisibleRect(bubbleRoot) != null)
+            .put("detailBubbleVisibility", detailBubble == null ? -1 : detailBubble.getVisibility())
+            .put("bubbleScrollVisibility", bubbleScroll == null ? -1 : bubbleScroll.getVisibility())
+            .put("bubbleShownAtMs", bubbleShownAtMs)
+            .put("bubbleHideAtMs", bubbleHideAtMs)
+            .put("bubbleShowMs", bubbleShowMs)
+            .put("lastBubbleAttachError", lastBubbleAttachError)
+            .put("bubbleSelfHealCount", bubbleSelfHealCount)
+            .put("lastBubbleSelfHealAction", lastBubbleSelfHealAction)
+            .put("bubbleAttachPending", bubbleAttachPendingSinceMs > 0)
             .put("bubbleParamsX", bubbleParams == null ? -1 : bubbleParams.x)
             .put("bubbleParamsY", bubbleParams == null ? -1 : bubbleParams.y)
+            .put("bubbleParamsWidth", bubbleParams == null ? -1 : bubbleParams.width)
+            .put("bubbleParamsHeight", bubbleParams == null ? -1 : bubbleParams.height)
+            .put("bubbleContentHeight", bubbleContentHeight)
+            .put("bubbleGeometryFrozen",
+                    dockSide.equals(bubbleFrozenDockSide))
+            .put("bubbleRepairStage", bubbleRepairStage)
+            .put("bubbleRepairIntentId", bubbleRepairIntentId)
+            .put("bubbleLocationOnScreen", bubbleLocationJson())
+            .put("bubbleGlobalRect", bubbleGlobalRectJson())
             .put("bubbleAutoHidePolicy", "never_pinned_show_on_phase_change_or_single_tap_auto_hide_3500ms_done_4500ms_fade_600ms_double_tap_panel_hides_immediately_drag_never_shows")
             .put("bubbleScrollsToMeta", true)
             .put("autoIdleBlockedByPhaseOrPhoneOp",
@@ -883,7 +1094,7 @@ public final class FloatingButton {
             .put("journalVisible", "journal".equals(panelPage) && viewReallyVisible(journalView, true))
             .put("panelPage", panelPage)
             .put("helperVisible", "helper".equals(panelPage) && viewReallyVisible(helperScroll, true))
-            .put("agentsVisible", "agents".equals(panelPage) && viewReallyVisible(agentsList, true))
+            .put("agentsVisible", false)
             .put("panelBounds", viewBoundsJson(panel, true, root))
             .put("panelCompact", panelCompact)
             .put("panelWindowWidthPx", params == null ? -1 : params.width)
@@ -900,10 +1111,15 @@ public final class FloatingButton {
             .put("panelUserX", panelUserX).put("panelUserY", panelUserY)
             .put("journalFlingPolicy", "fling_active_on_release_regardless_scrolled_away_no_auto_while_fling_or_before_settled_5000ms_from_stopped")
             .put("journalFlingActive", journalFlingActive)
-            .put("panelTabs", new org.json.JSONArray().put("Nhật ký").put("Helper").put("Danh sách AI"))
+            .put("journalScrollY", journalScroll == null ? -1
+                    : journalScroll.getScrollY())
+            .put("journalScrolledAway", journalScrolledAway)
+            .put("journalUserTouching", journalUserTouching)
+            .put("journalScrollOnOpenPolicy",
+                    "open_or_reopen_scroll_latest_unless_viewing_history_touch_fling_or_released_lt_5s")
+            .put("panelTabs", new org.json.JSONArray().put("Nhật ký").put("Helper"))
             .put("journalTabBounds", viewBoundsJson(journalTab, true, root))
             .put("helperTabBounds", viewBoundsJson(helperTab, true, root))
-            .put("agentsTabBounds", viewBoundsJson(agentsTab, true, root))
             .put("helperPanelText", helperPanelText)
             .put("helperPanelRows", helperPanelRows)
             .put("helperPanelUpdatedAtMs", helperPanelUpdatedAtMs)
@@ -1139,6 +1355,14 @@ public final class FloatingButton {
                             || loaded.isEmpty())
                         eventHistory.addLast(e);
                 }
+                // File/live merge có thể lệch thứ tự (persist
+                // async): sắp lại theo seq trước khi khôi phục
+                // khóa dedupe dòng cuối từng làn.
+                java.util.List<org.json.JSONObject> merged =
+                        new java.util.ArrayList<>(eventHistory);
+                sortJournalBySeq(merged);
+                eventHistory.clear();
+                eventHistory.addAll(merged);
                 while (eventHistory.size() > JOURNAL_KEEP)
                     eventHistory.removeFirst();
                 journalPersistedCount = lineCount;
@@ -1290,11 +1514,32 @@ public final class FloatingButton {
     }
     private static void appendJournal(Context ctx, org.json.JSONObject e) {
         synchronized (eventHistory) {
-            eventHistory.addLast(e);
+            // Chèn theo seq phát sinh thật, không theo thứ tự
+            // thread/render tới: sự kiện async tới muộn nhưng seq
+            // nhỏ hơn vẫn đứng trước (mở app trước kiểm chứng).
+            java.util.List<org.json.JSONObject> all =
+                    new java.util.ArrayList<>(eventHistory);
+            all.add(e);
+            sortJournalBySeq(all);
+            eventHistory.clear();
+            eventHistory.addAll(all);
             while (eventHistory.size() > JOURNAL_KEEP)
                 eventHistory.removeFirst();
         }
         persistJournalEntry(ctx, e);
+    }
+    /** Sắp xếp journal theo seq tăng dần (atMs phụ, legacy
+     *  seq<=0 trước theo atMs): cùng khóa với
+     *  AegisLogic.journalDisplay, dùng khi append/load merge. */
+    private static void sortJournalBySeq(
+            java.util.List<org.json.JSONObject> all) {
+        all.sort((a, b) -> {
+            long sa = a.optLong("seq"), sb = b.optLong("seq");
+            int ga = sa > 0 ? 1 : 0, gb = sb > 0 ? 1 : 0;
+            if (ga != gb) return Integer.compare(ga, gb);
+            if (sa != sb) return Long.compare(sa, sb);
+            return Long.compare(a.optLong("atMs"), b.optLong("atMs"));
+        });
     }
     /** Trùng khóa với dòng cuối CÙNG LÀN (smallOp/main): A-B-A qua
      *  làn kia vẫn dedupe, kể cả sau restart (khóa đã khôi phục). */
@@ -1343,8 +1588,6 @@ public final class FloatingButton {
                 System.currentTimeMillis());
         if (!changed) return;
         persistAgents(ctx);
-        if (expanded && "agents".equals(panelPage))
-            main.post(() -> renderAgentCards());
     }
     private static boolean persistAgents(Context ctx) {
         if (ctx == null) return false;
@@ -1398,6 +1641,7 @@ public final class FloatingButton {
                 .put("agent", r.agent).put("active", r.active)
                 .put("hasData", r.hasData)
                 .put("state", r.state).put("stateVi", r.stateVi)
+                .put("presence", r.presence)
                 .put("title", r.title).put("detail", r.detail)
                 .put("doneDetail", r.doneDetail)
                 .put("nextDetail", r.nextDetail)
@@ -1553,8 +1797,6 @@ public final class FloatingButton {
         main.post(() -> {
             refreshSingleIcon();
             updateDetailBubble();
-            if (expanded && "agents".equals(panelPage))
-                renderAgentCards();
             // AI thao tác máy lúc panel mở: panel tự co gọn, AI tiếp
             // tục, icon vẫn hiện; xong thao tác khôi phục kích thước.
             if (expanded && appContext != null && phoneOpActive
@@ -1618,7 +1860,10 @@ public final class FloatingButton {
     public static synchronized long eventIfIdle(Context ctx, String s, String title,
             String detail, String waitFor) {
         ensureVisible(ctx);
-        if ("idle".equals(state) || "done".equals(state) || "cancelled".equals(state)
+        // done/cancelled đang giữ 4,5 giây cho Hào đọc kết quả:
+        // helper transient không được cướp pha/bubble, chỉ vào
+        // smallOp/Nhật ký như khi đang có pha chính.
+        if ("idle".equals(state)
                 || ("retrying".equals(state) && executionStepTotal == 0)) {
             return event(ctx, s, title, detail, waitFor, 0, 0, 0, "", 0);
         } else {
@@ -1957,6 +2202,71 @@ public final class FloatingButton {
             int stepTotal, int completed, int subCurrent, int subTotal,
             String error, long timeoutMs, String agentVi,
             String progressSession, long progressSeq) {
+        return leadProgressChecked(ctx, s, title, detail, doneDetail,
+                nextDetail, waitFor, stepCurrent, stepTotal, completed,
+                subCurrent, subTotal, error, timeoutMs, agentVi,
+                progressSession, progressSeq, "");
+    }
+    public static synchronized String leadProgressChecked(Context ctx,
+            String s, String title, String detail, String doneDetail,
+            String nextDetail, String waitFor, int stepCurrent,
+            int stepTotal, int completed, int subCurrent, int subTotal,
+            String error, long timeoutMs, String agentVi,
+            String progressSession, long progressSeq, String presence) {
+        // Presence làn riêng (agent phía hệ thống Lead bắt đầu/
+        // xong/kẹt): chỉ registry Danh sách AI + một dòng journal
+        // đúng seq, KHÔNG đổi pha chính icon/bubble/bước máy.
+        if (presence != null && !presence.trim().isEmpty()) {
+            String pState = AegisLogic.presenceState(presence);
+            String agentName = AegisLogic.canonicalAgentName(agentVi);
+            if (pState.isEmpty()) return "validation:bad_presence";
+            if (!AegisLogic.isCanonicalAgent(agentName))
+                return "validation:presence_agent_not_canonical";
+            if ("stuck".equals(pState)
+                    && (error == null || error.trim().isEmpty())
+                    && (title == null || title.trim().isEmpty()))
+                return "validation:presence_stuck_needs_error";
+            ensureJournalLoaded(ctx);
+            String pTitle = title == null || title.trim().isEmpty()
+                    ? agentName + " " + presence.trim().toUpperCase(
+                            java.util.Locale.ROOT) : title;
+            noteAgentProgress(ctx, agentName, pState, pTitle,
+                    detail == null ? "" : detail, "", "",
+                    Math.max(0, stepCurrent), Math.max(0, stepTotal),
+                    Math.max(0, completed), 0, 0,
+                    error == null ? "" : error);
+            try {
+                String key = AegisLogic.journalKey(pState, pTitle,
+                        detail == null ? "" : detail,
+                        Math.max(0, stepCurrent),
+                        Math.max(0, stepTotal),
+                        Math.max(0, completed), agentName,
+                        error == null ? "" : error);
+                if (!journalDuplicate(key, false)) {
+                    org.json.JSONObject e = new org.json.JSONObject()
+                        .put("seq", ++eventSeq).put("state", pState)
+                        .put("titleVi", pTitle)
+                        .put("detailVi", detail == null ? "" : detail)
+                        .put("waitForVi", "")
+                        .put("stepCurrent", Math.max(0, stepCurrent))
+                        .put("stepTotal", Math.max(0, stepTotal))
+                        .put("completedSteps", Math.max(0, completed))
+                        .put("percent", AegisLogic.progressPercent(
+                                Math.max(0, completed),
+                                Math.max(0, stepTotal), 0, 0))
+                        .put("agentVi", agentName)
+                        .put("errorVi", error == null ? "" : error)
+                        .put("atMs", System.currentTimeMillis())
+                        .put("presence", presence.trim().toLowerCase(
+                                java.util.Locale.ROOT))
+                        .put("dedupeKey", key);
+                    appendJournal(ctx, e);
+                }
+            } catch (Exception ignored) {}
+            if (expanded && "journal".equals(panelPage))
+                main.post(() -> updateJournal());
+            return null;
+        }
         java.util.Set<String> allowed = new java.util.HashSet<>(java.util.Arrays.asList(
             "processing","capturing_lead","waiting_lead","lead_creating",
             "transferring_playbook","executing","waiting_app","verifying",
@@ -2105,10 +2415,15 @@ public final class FloatingButton {
         systemPhaseTitle = title == null || title.isEmpty()
                 ? labelFor(s) : title;
         systemPhaseAgent = agentName;
+        // % hệ thống Lead không lên Aegis: event pha hệ thống
+        // mang bước 0; đang thao tác máy thì giữ nguyên bước/%
+        // máy đang chạy, emit hệ thống không ghi đè.
         event(ctx, s, title == null || title.isEmpty() ? labelFor(s) : title,
             detail == null ? "" : detail, waitFor == null ? waitForFor(s) : waitFor,
-            Math.max(0, stepCurrent), Math.max(0, stepTotal),
-            Math.max(0, completed), error == null ? "" : error,
+            phoneOpActive ? executionStepCurrent : 0,
+            phoneOpActive ? executionStepTotal : 0,
+            phoneOpActive ? completedSteps : 0,
+            error == null ? "" : error,
             timeoutMs > 0 ? timeoutMs : 180000);
         if (terminalProgress) {
             systemPhaseActive = false; systemPhaseState = "";
@@ -2590,7 +2905,11 @@ public final class FloatingButton {
                 // Chỉ hiện bubble khi đổi pha/bước thật hoặc terminal;
                 // heartbeat trùng không hiện lại, bubble tự ẩn 3,5s
                 // (done giữ bubble 4,5s cùng icon).
-                showDetailBubbleBriefly();
+                // Duration theo stateName capture của pha này,
+                // không theo state global có thể đã đổi trước
+                // khi runnable chạy (done 4,5s không rút 3,5s).
+                showDetailBubbleBriefly(AegisLogic
+                        .bubbleShowMsForState(stateName));
             } else updateDetailBubble();
             updateCancelVisibility();
             if (AegisLogic.heartbeatRuns(isAnimatedState(stateName),
@@ -2669,7 +2988,10 @@ public final class FloatingButton {
         stateSinceMs = now;
         phaseResetMs = now;
         lastProgressMs = now;
-        if ("idle".equals(state) || "done".equals(state) || "cancelled".equals(state) || "retrying".equals(state)) {
+        // done/cancelled đang giữ kết quả: relay nối lại chỉ ghi
+        // vào detail/bubble hiện tại (nhánh else), không phát
+        // helper_on đè mất done trước 4,5 giây.
+        if ("idle".equals(state) || "retrying".equals(state)) {
             long token = event(ctx, "helper_on", "Relay đã nối lại", "Lead đánh thức được", "", 0, 0, 0, "", 0);
             // Relay nối lại không phải lane thao tác máy thật: chỉ gỡ token
             // helper_on này, lane thật khác vẫn giữ cờ/icon phụ.
@@ -2688,18 +3010,26 @@ public final class FloatingButton {
     private static void showDetailBubbleBriefly() {
         showDetailBubbleBriefly(AegisLogic.bubbleShowMsForState(state));
     }
-    private static void showDetailBubbleBriefly(long showMs) {
-        if (expanded || iconDragging) { hideDetailBubbleNow(); return; }
-        bubbleAutoHidden = false;
-        bubbleShowMs = Math.max(0L, showMs);
-        bubbleShownAtMs = System.currentTimeMillis();
-        bubbleHideAtMs = bubbleShownAtMs + bubbleShowMs;
-        final long gen = ++bubbleGeneration;
-        updateDetailBubble();
-        if (bubbleRoot != null) {
-            bubbleRoot.animate().cancel();
-            bubbleRoot.setAlpha(1f);
-        }
+    /** Ý định hiện bubble còn hiệu lực (trước pha fade): chưa ẩn
+     *  tay/panel/kéo/chụp, còn trong cửa sổ hiện. Probe/self-heal
+     *  chỉ sửa khi ý định này còn, không hồi sinh bubble đã hết. */
+    private static boolean bubbleIntentVisible(long now) {
+        return !expanded && !iconDragging && !hiddenForCommand
+                && !bubbleUserHidden && bubbleShownAtMs > 0
+                && now - bubbleShownAtMs < bubbleShowMs
+                && root != null
+                && root.getVisibility() == View.VISIBLE;
+    }
+    /** Ý định hiện bị detach cắt ngang gần đây (đổi owner/reattach):
+     *  attach/ensure trong 10 giây được gia hạn cửa sổ, quá hạn
+     *  không hồi sinh bubble cũ sau tắt/ngân hàng lâu. */
+    private static boolean bubbleDetachIntentRecent(long now) {
+        return bubbleDetachIntentAtMs > 0
+                && now - bubbleDetachIntentAtMs < 10000
+                && !expanded && !iconDragging && !hiddenForCommand
+                && !bubbleUserHidden;
+    }
+    private static void scheduleBubbleFade(final long gen) {
         main.postDelayed(() -> {
             synchronized (FloatingButton.class) {
                 if (gen != bubbleGeneration || expanded || bubbleRoot == null)
@@ -2715,9 +3045,294 @@ public final class FloatingButton {
             }
         }, bubbleShowMs);
     }
+    /** Gia hạn trọn cửa sổ hiện sau re-add/reattach/self-heal thành
+     *  công: detach/attach không ăn mất thời gian đọc bubble. Fade
+     *  hẹn lại theo generation mới; intent giữ nguyên nên
+     *  self-heal vẫn tối đa 1 lần cho ý định hiện này. */
+    private static void extendBubbleWindow() {
+        // Generation++ TRƯỚC cancel: cancel kích withEndAction
+        // của fade cũ, gen cũ không còn khớp nên không đặt
+        // autoHidden=true đè cửa sổ vừa gia hạn (05-done).
+        final long gen = ++bubbleGeneration;
+        bubbleDetachIntentAtMs = 0;
+        bubbleShownAtMs = System.currentTimeMillis();
+        bubbleHideAtMs = bubbleShownAtMs + bubbleShowMs;
+        if (bubbleRoot != null) {
+            bubbleRoot.animate().cancel();
+            bubbleRoot.setAlpha(1f);
+        }
+        bubbleAutoHidden = false;
+        scheduleBubbleFade(gen);
+    }
+    private static void auditBubble(String action) {
+        lastBubbleSelfHealAction = action;
+        if (appContext != null) AppState.audit(appContext,
+                "BUBBLE_SELF_HEAL", action
+                        + (lastBubbleAttachError.isEmpty() ? ""
+                                : " err=" + lastBubbleAttachError));
+    }
+    /** Params bubble MỚI token=null, giữ nguyên hình học đóng
+     *  băng (x/y/width/height/gravity/flags/type/format): params
+     *  cũ mang window token của session Trợ năng đã chết, re-add
+     *  nguyên params ném BadTokenException (Debug FAIL head
+     *  ee6cc9ba PR#6). Gán lại bubbleParams để position/status
+     *  dùng đúng params đang gắn cửa sổ. */
+    private static WindowManager.LayoutParams freshBubbleParams() {
+        WindowManager.LayoutParams old = bubbleParams;
+        WindowManager.LayoutParams fresh =
+                new WindowManager.LayoutParams(old.width, old.height,
+                        old.type, old.flags, old.format);
+        fresh.gravity = old.gravity;
+        fresh.x = old.x;
+        fresh.y = old.y;
+        fresh.horizontalMargin = old.horizontalMargin;
+        fresh.verticalMargin = old.verticalMargin;
+        fresh.horizontalWeight = old.horizontalWeight;
+        fresh.verticalWeight = old.verticalWeight;
+        fresh.windowAnimations = old.windowAnimations;
+        fresh.alpha = old.alpha;
+        fresh.dimAmount = old.dimAmount;
+        fresh.screenBrightness = old.screenBrightness;
+        fresh.buttonBrightness = old.buttonBrightness;
+        fresh.softInputMode = old.softInputMode;
+        fresh.token = null;
+        bubbleParams = fresh;
+        return fresh;
+    }
+    /** Sửa cửa sổ bubble tối đa 1 lượt/intent (Debug FAIL
+     *  BadToken re-add head ee6cc9ba PR#6):
+     *  1) Trước mọi remove: cửa sổ TYPE_ACCESSIBILITY_OVERLAY mà
+     *     Trợ năng sống null hoặc attachOwner không còn là
+     *     service sống thì token/owner đã stale — audit
+     *     owner_stale_full_reattach, detach+attach(appContext)
+     *     gắn lại toàn bộ bằng owner hiện tại, không remove/re-add
+     *     bubble lẻ bằng params/token cũ.
+     *  2) WindowManager lấy từ service sống/appContext, không từ
+     *     bubbleRoot.getContext() (context của owner đã chết).
+     *  3) Re-add luôn freshBubbleParams() token=null, giữ hình
+     *     học đóng băng.
+     *  4) Attached mà frame WM rỗng, owner còn sống: ưu tiên
+     *     KHÔNG remove — updateViewLayout fresh params +
+     *     requestLayout/invalidate + toggle INVISIBLE->VISIBLE.
+     *     Chỉ remove+re-add khi relayout ném lỗi hoặc cửa sổ đã
+     *     detached sau relayout. Lượt sửa này (kể cả thất bại)
+     *     là lượt duy nhất của intent; probe sau cùng intent
+     *     không retry nữa. */
+    private static String repairBubbleWindow(String reason) {
+        if (systemHidden) return "system_hidden_no_repair";
+        if (bubbleRoot == null || bubbleParams == null) {
+            lastBubbleAttachError = reason + ":bubble_root_null";
+            auditBubble(reason + "_no_bubble");
+            return lastBubbleSelfHealAction;
+        }
+        // Intent mới: lượt retry bắt đầu lại. Cùng intent (kể cả
+        // sau extendBubbleWindow, generation đổi nhưng intent
+        // giữ) stage giữ nguyên để chặn retry lần 2.
+        if (bubbleRepairIntentId != bubbleIntentId) {
+            bubbleRepairIntentId = bubbleIntentId;
+            bubbleRepairStage = 0;
+        }
+        ControlAccessibilityService live = AppState.accessibility;
+        if (bubbleParams.type
+                == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                && (live == null || attachOwner != live)) {
+            // live==null: attach dự phòng có thể vẫn tạo cửa sổ
+            // accessibility (không quyền overlay) với owner là
+            // appContext, probe sau lại thấy stale — lượt full
+            // reattach này tiêu luôn retry của intent để không
+            // vòng detach/attach mỗi giây. live!=null thì sau
+            // attach owner khớp service sống, không vòng lặp,
+            // bubble mới còn nguyên 1 lượt repair.
+            if (live == null && bubbleRepairStage >= 1) {
+                auditBubble(reason + "_retry_exhausted_failed");
+                return lastBubbleSelfHealAction;
+            }
+            if (live == null) bubbleRepairStage = 1;
+            lastBubbleAttachError = "";
+            auditBubble("owner_stale_full_reattach");
+            detach();
+            if (appContext != null) attach(appContext);
+            return "owner_stale_full_reattach";
+        }
+        if (bubbleRepairStage >= 1) {
+            auditBubble(reason + "_retry_exhausted_failed");
+            return lastBubbleSelfHealAction;
+        }
+        Context wmContext = live != null ? live : appContext;
+        WindowManager wm = wmContext == null ? null
+                : (WindowManager) wmContext.getSystemService(
+                        Context.WINDOW_SERVICE);
+        if (wm == null) {
+            lastBubbleAttachError = reason + ":no_window_manager";
+            auditBubble(reason + "_no_wm");
+            return lastBubbleSelfHealAction;
+        }
+        bubbleRoot.animate().cancel();
+        bubbleRoot.setAlpha(1f);
+        // Tiêu lượt retry duy nhất của intent trước khi thử,
+        // thất bại cũng không retry cùng intent.
+        bubbleRepairStage = 1;
+        String action;
+        if (!bubbleRoot.isAttachedToWindow()) {
+            try {
+                bubbleAttachPendingSinceMs = System.currentTimeMillis();
+                wm.addView(bubbleRoot, freshBubbleParams());
+                lastBubbleAttachError = "";
+                action = reason + "_readd";
+            } catch (Exception e) {
+                lastBubbleAttachError = reason + "_addView:"
+                        + e.getClass().getSimpleName() + ":"
+                        + e.getMessage();
+                auditBubble(reason + "_readd_failed");
+                return lastBubbleSelfHealAction;
+            }
+        } else {
+            if (detailBubble != null)
+                detailBubble.setVisibility(View.VISIBLE);
+            if (bubbleScroll != null)
+                bubbleScroll.setVisibility(View.VISIBLE);
+            if (bubbleArrow != null)
+                bubbleArrow.setVisibility(View.VISIBLE);
+            try {
+                // Owner sống + attached: không remove. Fresh
+                // params (token=null, hình học đóng băng) +
+                // requestLayout/invalidate + toggle
+                // INVISIBLE->VISIBLE ép WM cấp frame mới.
+                wm.updateViewLayout(bubbleRoot, freshBubbleParams());
+                bubbleRoot.requestLayout();
+                bubbleRoot.invalidate();
+                bubbleRoot.setVisibility(View.INVISIBLE);
+                bubbleRoot.setVisibility(View.VISIBLE);
+                if (!bubbleRoot.isAttachedToWindow())
+                    throw new IllegalStateException(
+                            "detached_after_relayout");
+                lastBubbleAttachError = "";
+                action = reason + "_relayout";
+            } catch (Exception e) {
+                // Chỉ tới đây mới remove: relayout lỗi hoặc
+                // detached. Re-add fresh params token=null.
+                lastBubbleAttachError = reason + "_updateViewLayout:"
+                        + e.getClass().getSimpleName() + ":"
+                        + e.getMessage();
+                try { wm.removeViewImmediate(bubbleRoot); }
+                catch (Exception ignored) {}
+                try {
+                    bubbleAttachPendingSinceMs =
+                            System.currentTimeMillis();
+                    bubbleRoot.setVisibility(View.VISIBLE);
+                    wm.addView(bubbleRoot, freshBubbleParams());
+                    lastBubbleAttachError = "";
+                    action = reason + "_remove_readd";
+                } catch (Exception e2) {
+                    lastBubbleAttachError = reason + "_readd:"
+                            + e2.getClass().getSimpleName() + ":"
+                            + e2.getMessage();
+                    auditBubble(reason + "_readd_failed");
+                    return lastBubbleSelfHealAction;
+                }
+            }
+        }
+        extendBubbleWindow();
+        updateDetailBubble();
+        positionBubbleWindow(true);
+        auditBubble(action);
+        return action;
+    }
+    /** ensureVisible probe bubble: còn ý định hiện mà không
+     *  really-visible thì sửa, throttle 1 giây + grace attach bất
+     *  đồng bộ (addView vừa xong chưa attached không re-add churn
+     *  làm attachCount nhảy). Bubble thật sự hiện thì no-op. */
+    private static void probeBubbleWindow() {
+        // Hệ thống đang suppress overlay (dev-options): probe/
+        // repair chỉ churn re-add chống chính sách, không sửa
+        // được; thoát ra noteForegroundWindow khôi phục.
+        if (systemHidden) return;
+        long now = System.currentTimeMillis();
+        if (!bubbleIntentVisible(now)
+                && !bubbleDetachIntentRecent(now)) return;
+        if (viewReallyVisible(bubbleRoot, false)) {
+            if (bubbleRoot != null
+                    && bubbleRoot.isAttachedToWindow())
+                lastBubbleAttachError = "";
+            // Bubble hiện thật trở lại: leo thang của intent này
+            // kết thúc, hỏng lại sau đó bắt đầu từ relayout.
+            bubbleRepairStage = 0;
+            bubbleRepairIntentId = bubbleIntentId;
+            return;
+        }
+        if (bubbleAttachPendingSinceMs > 0
+                && now - bubbleAttachPendingSinceMs < 1500
+                && lastBubbleAttachError.isEmpty()) return;
+        if (now - lastBubbleRepairAttemptMs < 1000) return;
+        lastBubbleRepairAttemptMs = now;
+        repairBubbleWindow("ensure");
+    }
+    /** Self-heal ~1 giây sau khi hiện: chưa really-visible thì
+     *  re-layout/re-add đúng 1 lần cho intent này + audit, không
+     *  chờ hết cửa sổ 3,5-4,5 giây (chờ 30 giây vẫn không tự lành
+     *  là FAIL Debug-Emulator 0.9.117). */
+    private static void scheduleBubbleSelfHeal(final long intentId) {
+        scheduleBubbleSelfHeal(intentId, 1000);
+    }
+    private static void scheduleBubbleSelfHeal(final long intentId,
+            long delayMs) {
+        main.postDelayed(() -> {
+            synchronized (FloatingButton.class) {
+                if (intentId != bubbleIntentId
+                        || bubbleHealedIntentId == intentId) return;
+                long now = System.currentTimeMillis();
+                if (!bubbleIntentVisible(now)
+                        && !bubbleDetachIntentRecent(now)) return;
+                if (viewReallyVisible(bubbleRoot, false)) return;
+                if (bubbleAttachPendingSinceMs > 0
+                        && now - bubbleAttachPendingSinceMs < 1000
+                        && lastBubbleAttachError.isEmpty()) {
+                    // Grace attach chưa hết: hẹn lại +500ms thay
+                    // return mất lượt self-heal duy nhất của
+                    // intent; chưa mark healed khi chưa repair.
+                    scheduleBubbleSelfHeal(intentId, 500);
+                    return;
+                }
+                lastBubbleRepairAttemptMs = now;
+                String action = repairBubbleWindow("self_heal");
+                // Chỉ mark healed/đếm khi repair thật sự sửa
+                // (readd/relayout/remove_readd); lỗi/no_bubble/
+                // no_wm giữ intent để probe/heartbeat thử tiếp.
+                if (!action.contains("failed")
+                        && !action.contains("no_bubble")
+                        && !action.contains("no_wm")) {
+                    bubbleHealedIntentId = intentId;
+                    bubbleSelfHealCount++;
+                }
+            }
+        }, delayMs);
+    }
+    private static void showDetailBubbleBriefly(long showMs) {
+        if (expanded || iconDragging) { hideDetailBubbleNow(); return; }
+        bubbleUserHidden = false;
+        bubbleAutoHidden = false;
+        bubbleDetachIntentAtMs = 0;
+        bubbleShowMs = Math.max(0L, showMs);
+        bubbleShownAtMs = System.currentTimeMillis();
+        bubbleHideAtMs = bubbleShownAtMs + bubbleShowMs;
+        final long gen = ++bubbleGeneration;
+        final long intentId = ++bubbleIntentId;
+        // Hủy fade cũ + alpha=1 TRƯỚC update: update trước cancel
+        // để animator fade cũ chạy tiếp trên nội dung mới, bubble
+        // mờ dần/biến mất dù vừa hiện lại.
+        if (bubbleRoot != null) {
+            bubbleRoot.animate().cancel();
+            bubbleRoot.setAlpha(1f);
+        }
+        updateDetailBubble();
+        scheduleBubbleFade(gen);
+        scheduleBubbleSelfHeal(intentId);
+    }
     private static void hideDetailBubbleNow() {
         bubbleGeneration++;
+        bubbleUserHidden = true;
         bubbleAutoHidden = true;
+        bubbleDetachIntentAtMs = 0;
         // Ẩn ngay giữa fade: hủy animator + alpha về 1, lần hiện
         // sau không mờ/kẹt alpha dở dang.
         if (bubbleRoot != null) {
@@ -2725,6 +3340,29 @@ public final class FloatingButton {
             bubbleRoot.setAlpha(1f);
         }
         updateDetailBubble();
+    }
+    /** Dọn sạch chữ bubble cũ + invalidate mọi lớp chữ/nền trước
+     *  khi vẽ pha mới (0.9.118 chữ ma chồng lớp khi đổi pha,
+     *  evidence 0.9.117 urgent-after-home): TextView setText mới
+     *  trên cửa sổ đóng băng hình học có thể để lại pixel chữ cũ
+     *  ở vùng nội dung co lại. Xóa text + invalidate từng view,
+     *  detailBubble và bubbleRoot; không resize cửa sổ (giữ đóng
+     *  băng hình học chống frame WM rỗng). */
+    private static void clearBubbleText() {
+        TextView[] views = {detailTitle, detailText, detailNext,
+                detailStale, detailMeta};
+        for (TextView v : views) {
+            if (v == null) continue;
+            v.setText("");
+            v.invalidate();
+        }
+        if (detailNext != null)
+            detailNext.setVisibility(View.GONE);
+        if (detailStale != null)
+            detailStale.setVisibility(View.GONE);
+        if (detailBubble != null) detailBubble.invalidate();
+        if (bubbleScroll != null) bubbleScroll.invalidate();
+        if (bubbleRoot != null) bubbleRoot.invalidate();
     }
     private static void updateDetailBubble() {
         if (detailBubble == null || detailTitle == null || bubbleRoot == null) return;
@@ -2734,7 +3372,7 @@ public final class FloatingButton {
         boolean show = AegisLogic.bubbleVisibleAt(bubbleShownAtMs,
                 System.currentTimeMillis(), expanded, iconDragging,
                 hiddenForCommand, bubbleShowMs)
-                && !bubbleAutoHidden
+                && !bubbleAutoHidden && !systemHidden
                 && root != null && root.getVisibility() == View.VISIBLE;
         if ("idle".equals(state) && bubbleShownAtMs == 0) show = false;
         bubbleRoot.setVisibility(show ? View.VISIBLE : View.GONE);
@@ -2746,18 +3384,40 @@ public final class FloatingButton {
             bubbleArrow.setText("right".equals(dockSide) ? "\u25B6" : "\u25C0");
         }
         if (!show) {
+            // Ẩn là điểm duy nhất được co cửa sổ: reset height về
+            // WRAP_CONTENT chỉ ghi params, KHÔNG updateViewLayout
+            // (cửa sổ đang GONE; lần hiện sau windowH tính lại từ
+            // bubbleH). Co cửa sổ khi đang hiện làm frame WM rỗng
+            // global=False (Debug FAIL 05-done PR#6).
+            if (bubbleParams != null)
+                bubbleParams.height =
+                        WindowManager.LayoutParams.WRAP_CONTENT;
+            // Ẩn (GONE) mở đóng băng: lần hiện sau
+            // GONE->VISIBLE được resize đúng 1 lượt rồi đóng
+            // băng lại; đang hiện thì không resize nữa.
+            bubbleFrozenDockSide = "";
+            // Ẩn là dọn sạch chữ cũ mọi state (không chỉ idle):
+            // lần hiện sau không chớp/chồng chữ pha trước.
+            clearBubbleText();
             if ("idle".equals(state)) {
-                detailTitle.setText("Sẵn sàng"); detailText.setText(""); detailMeta.setText("");
+                detailTitle.setText("Sẵn sàng");
+                detailTitle.invalidate();
             }
             return;
         }
         int color = stateColor(state);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.rgb(10, 16, 28));
-        bg.setCornerRadius(dp(detailBubble.getContext(), 18));
+        // Bubble đẹp hơn, không phình: gradient navy chéo + bo
+        // 20dp, vẫn cap rộng 196dp/cao 360dp ở positionBubbleWindow.
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.rgb(17, 28, 48), Color.rgb(10, 16, 28)});
+        bg.setCornerRadius(dp(detailBubble.getContext(), 20));
         bg.setStroke(Math.max(1, dp(detailBubble.getContext(), 1)),
                 Color.argb(170, Color.red(color), Color.green(color), Color.blue(color)));
         detailBubble.setBackground(bg);
+        // Dọn chữ pha cũ trước khi vẽ pha mới, kể cả khi bubble
+        // đang hiện liên tục và chỉ đổi pha/bước.
+        clearBubbleText();
         long nowMs = System.currentTimeMillis();
         // Chỉ smallOp/phone-op MỚI HƠN pha đang hiển thị mới che
         // tiêu đề bubble: smallOp cũ không che done/stuck/cancelled
@@ -2787,15 +3447,24 @@ public final class FloatingButton {
                 : showPhoneOp ? "Aegis" : agentVi(state);
         String taskLabel = showSmall ? smallOpLabel
                 : showPhoneOp ? phoneOpLabel : labelFor(state);
-        detailTitle.setText(taskAgent.isEmpty() ? taskLabel
-                : taskAgent + " · " + taskLabel);
+        String taskLabelVi = AegisLogic.friendlyErrorVi(taskLabel);
+        // Nhãn rõ ràng (Hào chốt 30/12/2026): dòng đầu
+        // "AI đang làm: [tên]", khối Đang làm/Sắp làm tách màu
+        // bên dưới; %/giây/lỗi giữ ở meta.
+        detailTitle.setText("AI đang làm: "
+                + (taskAgent.isEmpty() ? "Aegis" : taskAgent));
         String bubbleDetail = showSmall ? smallOpDetail
                 : showPhoneOp ? phoneOpLabel : detailLabel;
         if (bubbleDetail.isEmpty()) bubbleDetail = waitForLabel;
-        if (bubbleDetail.isEmpty()) bubbleDetail = taskLabel;
+        bubbleDetail = AegisLogic.friendlyErrorVi(bubbleDetail);
+        String doing = taskLabelVi;
+        if (!bubbleDetail.isEmpty()
+                && !bubbleDetail.equals(taskLabelVi))
+            doing = doing.isEmpty() ? bubbleDetail
+                    : doing + " · " + bubbleDetail;
         // Chuẩn 30/12: hộp thoại chỉ Đang làm + Sắp làm, bỏ
         // Đã xong (Đã xong nằm ở Nhật ký).
-        detailText.setText("Đang làm: " + bubbleDetail);
+        detailText.setText("Đang làm: " + doing);
         detailText.setVisibility(View.VISIBLE);
         GradientDrawable nowBg = new GradientDrawable();
         nowBg.setColor(Color.argb(46, Color.red(color),
@@ -2809,7 +3478,8 @@ public final class FloatingButton {
             boolean hasNext = !systemPhaseNextDetail.isEmpty()
                     && !"done".equals(state) && !"idle".equals(state);
             detailNext.setText(hasNext
-                    ? "Sắp làm: " + systemPhaseNextDetail : "");
+                    ? "Sắp làm: " + AegisLogic.friendlyErrorVi(
+                            systemPhaseNextDetail) : "");
             detailNext.setVisibility(hasNext ? View.VISIBLE : View.GONE);
             if (hasNext) {
                 GradientDrawable nextBg = new GradientDrawable();
@@ -2842,11 +3512,26 @@ public final class FloatingButton {
         // Watchdog stale: pha đang chạy mà >15s không sự kiện thật
         // thì nói rõ ngay trên bubble, icon không đơ im lặng.
         long staleMs = System.currentTimeMillis() - lastProgressMs;
-        if (staleMs > 60000 && !"idle".equals(state)) {
-            detailText.setText("Dữ kiện cũ " + (staleMs / 1000)
-                    + " s, chưa có sự kiện mới\n" + bubbleDetail);
-            metaLine += " · stale " + (staleMs / 1000) + " s";
-        } else if (isAnimatedState(state) && staleMs > 15000)
+        if (detailStale != null) {
+            boolean stale = staleMs > 60000 && !"idle".equals(state);
+            detailStale.setVisibility(stale ? View.VISIBLE : View.GONE);
+            if (stale) {
+                // Khung riêng màu hổ phách, tách hẳn khối Đang làm
+                // bên dưới (không ghi đè chữ Đang làm nữa).
+                detailStale.setText("Dữ kiện cũ " + (staleMs / 1000)
+                        + " s, chưa có sự kiện mới");
+                GradientDrawable staleBg = new GradientDrawable();
+                staleBg.setColor(Color.argb(40, 251, 191, 36));
+                staleBg.setCornerRadius(dp(detailBubble.getContext(), 10));
+                staleBg.setStroke(Math.max(1,
+                        dp(detailBubble.getContext(), 1)),
+                        Color.argb(180, 251, 191, 36));
+                detailStale.setBackground(staleBg);
+                metaLine += " · stale " + (staleMs / 1000) + " s";
+            }
+        }
+        if (!(staleMs > 60000 && !"idle".equals(state))
+                && isAnimatedState(state) && staleMs > 15000)
             metaLine += " · chưa có sự kiện mới " + (staleMs / 1000) + " s";
         // Mất relay: hiện rõ mất kết nối/chờ đồng bộ + giây stale,
         // sự kiện local vẫn hiện bình thường (không đơ giả).
@@ -2855,11 +3540,28 @@ public final class FloatingButton {
             metaLine += " · " + NetworkState.labelVi()
                     + " · mất relay " + AppState.relayStaleSec()
                     + " s, chờ đồng bộ";
-        if (showSmall && !smallOpError.isEmpty()
-                && !metaLine.contains(smallOpError))
-            metaLine += " · lỗi: " + smallOpError;
+        if (showSmall && !smallOpError.isEmpty()) {
+            // Mã thô chỉ ở status/log; bubble hiện câu thân thiện.
+            String friendly = AegisLogic.friendlyErrorVi(smallOpError);
+            if (!friendly.isEmpty() && !metaLine.contains(friendly))
+                metaLine += " · lỗi: " + friendly;
+        }
+        if (systemHidden)
+            metaLine += " · " + AegisLogic.SYSTEM_HIDDEN_LABEL_VI;
         detailMeta.setText(metaLine);
         detailMeta.setVisibility(View.VISIBLE);
+        lastBubbleTextSnapshot = String.valueOf(detailTitle.getText())
+                + " | " + String.valueOf(detailText.getText())
+                + " | " + String.valueOf(detailMeta.getText());
+        // Vẽ lại toàn bộ lớp chữ/nền sau khi đặt nội dung mới:
+        // không để frame cũ chồng dưới chữ mới.
+        detailTitle.invalidate();
+        detailText.invalidate();
+        if (detailNext != null) detailNext.invalidate();
+        if (detailStale != null) detailStale.invalidate();
+        detailMeta.invalidate();
+        detailBubble.invalidate();
+        bubbleRoot.invalidate();
         positionBubbleWindow();
     }
     private static int screenWidth(Context c) {
@@ -2931,11 +3633,40 @@ public final class FloatingButton {
         refreshSingleIcon();
     }
     private static void positionBubbleWindow() {
+        positionBubbleWindow(false);
+    }
+    /** Đặt vị trí/kích thước bubble, ĐÓNG BĂNG hình học trong một
+     *  lần hiện (Debug FAIL 05-done PR#6 head 0a61f2e: frame WM
+     *  rỗng loc[0,0] params[28,170]): bubble VISIBLE + attached +
+     *  dock không đổi sau lượt position đầu (GONE->VISIBLE) thì
+     *  chỉ invalidate, tuyệt đối không updateViewLayout/
+     *  setLayoutParams body/Y/height — nội dung đổi chiều cao
+     *  giữa processing->done cũng không resize. Resize chỉ ở
+     *  GONE->VISIBLE (bubbleFrozenDockSide reset khi ẩn) hoặc
+     *  dock đổi. force=true từ repair cũng không phá đóng băng:
+     *  repair relayout/remove_readd dùng đúng params đóng băng.
+     *  Lỗi updateViewLayout ghi lastBubbleAttachError, không
+     *  nuốt. Chưa attached (attach bất đồng bộ) ở lượt đầu chỉ
+     *  ghi params, WindowManager layout khi gắn; ensure/self-heal
+     *  chịu trách nhiệm re-add nếu rớt thật. */
+    private static void positionBubbleWindow(boolean force) {
         if (bubbleRoot == null || bubbleParams == null || params == null
+                || detailBubble == null || bubbleArrow == null
                 || bubbleRoot.getVisibility() != View.VISIBLE) return;
+        if (dockSide.equals(bubbleFrozenDockSide)
+                && bubbleParams.width > 0 && bubbleParams.height > 0) {
+            // Đóng băng: VISIBLE+attached (hoặc đang re-add cùng
+            // params sau repair)+dock không đổi -> chỉ vẽ lại.
+            bubbleRoot.invalidate();
+            detailBubble.invalidate();
+            return;
+        }
         Context base = bubbleRoot.getContext();
         WindowManager wm = (WindowManager) base.getSystemService(Context.WINDOW_SERVICE);
-        if (wm == null) return;
+        if (wm == null) {
+            lastBubbleAttachError = "position:no_window_manager";
+            return;
+        }
         // Màn hẹp: bubble co theo màn hình, không tràn; chữ wrap tự cao.
         int bubbleContentW = Math.min(dp(base, 196),
                 Math.max(dp(base, 120), screenWidth(base) - dp(base, 64)
@@ -2943,10 +3674,9 @@ public final class FloatingButton {
         int bubbleW = bubbleContentW + dp(base, 22);
         int iconX = params.x;
         int iconW = dp(base, 64);
-        // Dock phải: hộp thoại bên trái icon, tam giác ▶ chỉ vào icon.
-        // Dock trái: hộp thoại bên phải icon, tam giác ◀ chỉ vào icon.
-        bubbleParams.gravity = Gravity.TOP | Gravity.START;
-        bubbleParams.x = "right".equals(dockSide)
+        // Dock phải: hộp thoại bên trái icon, tam giác phải chỉ vào icon.
+        // Dock trái: hộp thoại bên phải icon, tam giác trái chỉ vào icon.
+        int newX = "right".equals(dockSide)
                 ? Math.max(dp(base, 4), iconX - bubbleW - dp(base, 2))
                 : Math.min(screenWidth(base) - bubbleW - dp(base, 4),
                         iconX + iconW + dp(base, 2));
@@ -2964,25 +3694,92 @@ public final class FloatingButton {
         int naturalH = detailBubble.getMeasuredHeight();
         int bubbleH = naturalH > 0
                 ? Math.min(maxBubbleH, naturalH) : dp(base, 72);
-        bubbleParams.height = bubbleH;
-        bubbleParams.y = Math.max(dp(base, 4), Math.min(
-                params.y + dp(base, 32) - bubbleH / 2,
-                Math.max(dp(base, 4), screenH - bubbleH - dp(base, 4))));
-        // Thứ tự con trong cửa sổ hộp thoại đổi theo phía dock.
-        bubbleRoot.removeAllViews();
+        // Width phải đặt tường minh: WRAP_CONTENT từng đo ra 0
+        // ở pha done (rootWH=0x132, bubble VISIBLE/alpha 1 nhưng
+        // globalVisible=false, emulator 30/12/2026) dù bubbleScroll
+        // đã exact-width. Đặt đúng bubbleW đã tính cho dock.
+        // Cửa sổ WM KHÔNG co khi đang hiện: shrink 200->132 làm
+        // frame WM rỗng global=False (Debug FAIL 05-done PR#6).
+        // windowH = max(height hiện tại, bubbleH) chỉ tăng trong
+        // một lần hiện; body giữ bubbleH; ẩn mới reset
+        // WRAP_CONTENT (updateDetailBubble nhánh !show).
+        // bubbleParams.height âm (WRAP_CONTENT sau ẩn) -> windowH
+        // = bubbleH của lần hiện mới.
+        int windowH = Math.max(bubbleParams.height, bubbleH);
+        bubbleContentHeight = bubbleH;
+        int newY = Math.max(dp(base, 4), Math.min(
+                params.y + dp(base, 32) - windowH / 2,
+                Math.max(dp(base, 4), screenH - windowH - dp(base, 4))));
         View bubbleBody = bubbleScroll != null ? bubbleScroll : detailBubble;
-        LinearLayout.LayoutParams bubbleLp = new LinearLayout.LayoutParams(
-                bubbleContentW, bubbleH);
-        LinearLayout.LayoutParams arrowLp = new LinearLayout.LayoutParams(dp(base,22),
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        if ("right".equals(dockSide)) {
-            bubbleRoot.addView(bubbleBody, bubbleLp);
-            bubbleRoot.addView(bubbleArrow, arrowLp);
-        } else {
-            bubbleRoot.addView(bubbleArrow, arrowLp);
-            bubbleRoot.addView(bubbleBody, bubbleLp);
+        boolean childrenOk = dockSide.equals(bubbleChildrenDockSide)
+                && bubbleBody.getParent() == bubbleRoot
+                && bubbleArrow.getParent() == bubbleRoot
+                && bubbleBody.getLayoutParams() != null
+                && bubbleBody.getLayoutParams().width == bubbleContentW
+                && bubbleBody.getLayoutParams().height == bubbleH
+                && bubbleArrow.getLayoutParams() != null
+                && bubbleArrow.getLayoutParams().width == dp(base, 22);
+        boolean unchanged = bubbleParams.x == newX
+                && bubbleParams.y == newY
+                && bubbleParams.width == bubbleW
+                && bubbleParams.height == windowH
+                && bubbleParams.gravity
+                        == (Gravity.TOP | Gravity.START)
+                && childrenOk;
+        if (unchanged && !force) {
+            // Hình học đã đúng ở lượt GONE->VISIBLE/dock đổi:
+            // đóng băng từ đây, các lượt sau chỉ invalidate.
+            bubbleFrozenDockSide = dockSide;
+            bubbleRoot.invalidate();
+            detailBubble.invalidate();
+            return;
         }
-        try { wm.updateViewLayout(bubbleRoot, bubbleParams); } catch (Exception ignored) {}
+        bubbleParams.gravity = Gravity.TOP | Gravity.START;
+        bubbleParams.x = newX;
+        bubbleParams.y = newY;
+        bubbleParams.width = bubbleW;
+        bubbleParams.height = windowH;
+        // Thứ tự con chỉ đổi khi dock đổi phía; LayoutParams con
+        // chỉ đặt lại khi kích thước thật sự đổi (hoặc force sửa).
+        if (!dockSide.equals(bubbleChildrenDockSide)
+                || bubbleBody.getParent() != bubbleRoot
+                || bubbleArrow.getParent() != bubbleRoot) {
+            LinearLayout.LayoutParams bubbleLp =
+                    new LinearLayout.LayoutParams(bubbleContentW, bubbleH);
+            LinearLayout.LayoutParams arrowLp =
+                    new LinearLayout.LayoutParams(dp(base, 22),
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+            bubbleRoot.removeAllViews();
+            if ("right".equals(dockSide)) {
+                bubbleRoot.addView(bubbleBody, bubbleLp);
+                bubbleRoot.addView(bubbleArrow, arrowLp);
+            } else {
+                bubbleRoot.addView(bubbleArrow, arrowLp);
+                bubbleRoot.addView(bubbleBody, bubbleLp);
+            }
+            bubbleChildrenDockSide = dockSide;
+        } else if (!childrenOk || force) {
+            bubbleBody.setLayoutParams(new LinearLayout.LayoutParams(
+                    bubbleContentW, bubbleH));
+            bubbleArrow.setLayoutParams(new LinearLayout.LayoutParams(
+                    dp(base, 22),
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+        if (bubbleRoot.isAttachedToWindow()) {
+            try {
+                wm.updateViewLayout(bubbleRoot, bubbleParams);
+                lastBubbleAttachError = "";
+            } catch (Exception e) {
+                lastBubbleAttachError = "position_updateViewLayout:"
+                        + e.getClass().getSimpleName() + ":"
+                        + e.getMessage();
+            }
+        }
+        // Lượt resize duy nhất của lần hiện này (GONE->VISIBLE
+        // hoặc dock đổi) xong: đóng băng hình học tới khi ẩn.
+        bubbleFrozenDockSide = dockSide;
+        bubbleRoot.requestLayout();
+        bubbleRoot.invalidate();
         final android.widget.ScrollView scroll = bubbleScroll;
         if (scroll != null) {
             final boolean overflow = naturalH > bubbleH;
@@ -3069,7 +3866,9 @@ public final class FloatingButton {
     /** compact=true cho hộp thoại: một dòng rút gọn, không tràn 2 dòng. */
     private static String metaText(long elapsedMs, boolean compact) {
         StringBuilder b = new StringBuilder();
-        if (executionStepTotal > 0) {
+        // Chỉ %/bước thao tác máy; pha hệ thống Lead không hiện %.
+        if (AegisLogic.showStepPercent(systemPhaseActive,
+                phoneOpActive, executionStepTotal)) {
             if (compact) {
                 b.append("Bước ").append(executionStepCurrent).append("/")
                  .append(executionStepTotal).append(" · ")
@@ -3080,7 +3879,8 @@ public final class FloatingButton {
                  .append(completedSteps).append("/").append(executionStepTotal)
                  .append(" · ").append(AegisLogic.progressPercent(completedSteps, executionStepTotal, executionSubCurrent, executionSubTotal)).append("%");
             }
-        } else if (executionStepCurrent > 0 || completedSteps > 0) {
+        } else if (!systemPhaseActive
+                && (executionStepCurrent > 0 || completedSteps > 0)) {
             // Chưa biết tổng bước: hiện bước thật + giây, không bịa %.
             b.append("Bước ").append(Math.max(executionStepCurrent, completedSteps));
             if (completedSteps > 0)
@@ -3111,7 +3911,7 @@ public final class FloatingButton {
         }
         if (!errorLabel.isEmpty()) {
             if (b.length() > 0) b.append(" · ");
-            b.append(errorLabel);
+            b.append(AegisLogic.friendlyErrorVi(errorLabel));
         }
         return b.toString();
     }
@@ -3139,11 +3939,10 @@ public final class FloatingButton {
         updateJournal();
     }
     private static void stylePanelTabs(Context base) {
-        if (journalTab == null || helperTab == null || agentsTab == null) return;
-        for (Button tab : new Button[]{journalTab, helperTab, agentsTab}) {
+        if (journalTab == null || helperTab == null) return;
+        for (Button tab : new Button[]{journalTab, helperTab}) {
             boolean active = (tab == journalTab && "journal".equals(panelPage))
-                    || (tab == helperTab && "helper".equals(panelPage))
-                    || (tab == agentsTab && "agents".equals(panelPage));
+                    || (tab == helperTab && "helper".equals(panelPage));
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(active ? Color.argb(52, 56, 189, 248) : Color.argb(18, 148, 197, 255));
             bg.setCornerRadius(dp(base, 999));
@@ -3157,110 +3956,12 @@ public final class FloatingButton {
                 "journal".equals(panelPage) ? View.VISIBLE : View.GONE);
         if (helperScroll != null) helperScroll.setVisibility(
                 "helper".equals(panelPage) ? View.VISIBLE : View.GONE);
-        if (agentsScroll != null) agentsScroll.setVisibility(
-                "agents".equals(panelPage) ? View.VISIBLE : View.GONE);
     }
     private static void showPanelPage(Context base, String page) {
-        panelPage = "helper".equals(page) ? "helper"
-                : "agents".equals(page) ? "agents" : "journal";
+        panelPage = "helper".equals(page) ? "helper" : "journal";
         stylePanelTabs(base);
         if ("helper".equals(panelPage)) refreshHelperPanel();
-        else if ("agents".equals(panelPage)) renderAgentCards();
-        else updateJournal();
-        restartAgentsTick();
-    }
-    /** Thẻ Danh sách AI: hoạt động/tắt, thời gian hoạt động, nhiệm
-     *  vụ, đang làm gì, bước/%/giây/lỗi thật từ registry progress.
-     *  Chưa có dữ kiện thì ghi rõ, không bịa. */
-    private static void renderAgentCards() {
-        if (agentsList == null || appContext == null) return;
-        Context base = agentsList.getContext();
-        final int keepScrollY = agentsScroll == null ? 0
-                : agentsScroll.getScrollY();
-        agentsList.removeAllViews();
-        try {
-            ensureJournalLoaded(appContext);
-            // AI đang thao tác máy xếp đầu nhóm hoạt động; hết
-            // thao tác thì owner rỗng, không giữ badge stale.
-            agentsRegistry.setPhoneOpOwner(
-                    phoneOpActive ? smallOpAgent : "");
-            java.util.List<AgentRegistry.Row> rows =
-                    agentsRegistry.snapshot(System.currentTimeMillis());
-            int activeCount = 0;
-            for (AgentRegistry.Row r : rows) if (r.active) activeCount++;
-            // Hai mục (Hào chốt 30/12/2026): Đang hoạt động trước
-            // (thao tác máy -> % cao -> tín hiệu mới, snapshot đã
-            // xếp), Đang off sau; thẻ gọn, wrap không cắt, cuộn
-            // trong agentsScroll, giữ vị trí cuộn khi render lại
-            // mỗi event/tick 1s.
-            addAgentSectionHeader(base,
-                    "Đang hoạt động (" + activeCount + ")");
-            boolean offHeaderAdded = false;
-            for (AgentRegistry.Row r : rows) {
-                if (!r.active && !offHeaderAdded) {
-                    addAgentSectionHeader(base, "Đang off ("
-                            + (rows.size() - activeCount) + ")");
-                    offHeaderAdded = true;
-                }
-                int color = r.active ? Color.rgb(52, 211, 153)
-                        : "stuck".equals(r.state)
-                                ? Color.rgb(248, 113, 113)
-                                : Color.rgb(148, 163, 184);
-                LinearLayout card = new LinearLayout(base);
-                card.setOrientation(LinearLayout.VERTICAL);
-                card.setPadding(dp(base, 12), dp(base, 6),
-                        dp(base, 12), dp(base, 6));
-                GradientDrawable bg = new GradientDrawable();
-                bg.setColor(Color.argb(24, Color.red(color),
-                        Color.green(color), Color.blue(color)));
-                bg.setCornerRadius(dp(base, 14));
-                bg.setStroke(Math.max(1, dp(base, 1)), Color.argb(105,
-                        Color.red(color), Color.green(color),
-                        Color.blue(color)));
-                card.setBackground(bg);
-                TextView title = new TextView(base);
-                title.setText((r.active ? "● " : "○ ") + r.agent
-                        + " · " + r.stateVi
-                        + (r.phoneOpOwner && r.active
-                                ? " · đang thao tác máy" : ""));
-                title.setTextColor(color);
-                title.setTextSize(13);
-                title.setTypeface(Typeface.DEFAULT_BOLD);
-                title.setEllipsize(null);
-                card.addView(title);
-                // Chuẩn 30/12: Danh sách AI chỉ online/off/kẹt.
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT);
-                lp.leftMargin = dp(base, 4); lp.rightMargin = dp(base, 4);
-                lp.topMargin = dp(base, 2); lp.bottomMargin = dp(base, 2);
-                agentsList.addView(card, lp);
-            }
-            if (!offHeaderAdded)
-                addAgentSectionHeader(base, "Đang off (0)");
-        } catch (Exception e) {
-            TextView err = new TextView(base);
-            err.setText("Chưa đọc được Danh sách AI: "
-                    + e.getClass().getSimpleName());
-            err.setTextColor(Color.rgb(248, 113, 113));
-            err.setTextSize(12);
-            agentsList.addView(err);
-        }
-        if (agentsScroll != null)
-            { final android.widget.ScrollView sc = agentsScroll; if (sc != null) sc.post(() -> { if (agentsScroll == sc) sc.scrollTo(0, keepScrollY); }); }
-    }
-    /** Tiêu đề mục Danh sách AI: Đang hoạt động / Đang off. */
-    private static void addAgentSectionHeader(Context base, String text) {
-        TextView h = new TextView(base);
-        h.setText(text);
-        h.setTextColor(Color.rgb(148, 163, 184));
-        h.setTextSize(12);
-        h.setTypeface(Typeface.DEFAULT_BOLD);
-        h.setPadding(dp(base, 8), dp(base, 8), dp(base, 8), dp(base, 2));
-        h.setEllipsize(null);
-        agentsList.addView(h, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
+        else { updateJournal(); scrollJournalToLatestOnOpen(); }
     }
     private static void refreshHelperPanel() {
         Context ctx = appContext;
@@ -3283,14 +3984,16 @@ public final class FloatingButton {
                     b.append("\n● ").append(r.optString("labelVi"))
                      .append(" — ")
                      .append(helperStateVi(r.optString("state")))
-                     .append("\n    ").append(r.optString("detailVi"));
+                     .append("\n    ").append(
+                             AegisLogic.friendlyErrorVi(
+                                     r.optString("detailVi")));
                 }
                 helperPanelRows = rows;
                 helperPanelText = b.toString();
                 helperPanelUpdatedAtMs = System.currentTimeMillis();
             } catch (Exception e) {
-                helperPanelText = "Chưa đọc được trạng thái helper: "
-                        + e.getClass().getSimpleName();
+                helperPanelText = "Chưa đọc được trạng thái helper, "
+                        + "chi tiết đã ghi lại để kiểm tra";
                 helperPanelUpdatedAtMs = System.currentTimeMillis();
             }
             main.post(() -> {
@@ -3429,7 +4132,8 @@ public final class FloatingButton {
             texts.addView(title);
             TextView detail = new TextView(base);
             String purpose = r.optString("purposeVi");
-            String detailVi = r.optString("detailVi");
+            String detailVi = AegisLogic.friendlyErrorVi(
+                    r.optString("detailVi"));
             String purposeCore = purpose.replace("Mục đích bật: ", "").trim();
             // Bỏ trùng purpose nhưng giữ phần còn lại của detail (vd thời
             // gian còn lại của phiên helper), không nuốt mất.
@@ -3487,10 +4191,9 @@ public final class FloatingButton {
                 float dy = e.getRawY() - down[1];
                 if (Math.abs(dx) > dp(base, 56) && Math.abs(dx) > Math.abs(dy) * 1.5f) {
                     switched[0] = true;
-                    String[] pages = {"journal", "helper", "agents"};
-                    int cur = "helper".equals(panelPage) ? 1
-                            : "agents".equals(panelPage) ? 2 : 0;
-                    int next = dx < 0 ? Math.min(2, cur + 1)
+                    String[] pages = {"journal", "helper"};
+                    int cur = "helper".equals(panelPage) ? 1 : 0;
+                    int next = dx < 0 ? Math.min(1, cur + 1)
                             : Math.max(0, cur - 1);
                     showPanelPage(base, pages[next]);
                     return true;
@@ -3512,11 +4215,30 @@ public final class FloatingButton {
         java.text.SimpleDateFormat fmt =
             new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US);
         synchronized (eventHistory) {
-            int start = Math.max(0, eventHistory.size()
+            // Thứ tự seq thật + gom trùng liên tiếp (AegisLogic.
+            // journalDisplay): render/async/load không đảo mở app
+            // -> kiểm chứng; heartbeat trùng hiện một dòng ×N với
+            // giờ/detail mới nhất, lỗi/đổi pha không bị gom.
+            java.util.List<org.json.JSONObject> raw =
+                    new java.util.ArrayList<>(eventHistory);
+            java.util.List<AegisLogic.JournalEntry> entries =
+                    new java.util.ArrayList<>();
+            for (int i = 0; i < raw.size(); i++) {
+                org.json.JSONObject r = raw.get(i);
+                entries.add(new AegisLogic.JournalEntry(i,
+                        r.optLong("seq"), r.optLong("atMs"),
+                        r.optString("agentVi"), r.optString("state"),
+                        r.optString("titleVi"), r.optString("errorVi"),
+                        r.optInt("stepCurrent"), r.optInt("stepTotal"),
+                        r.optInt("completedSteps")));
+            }
+            java.util.List<AegisLogic.JournalEntry> display =
+                    AegisLogic.journalDisplay(entries);
+            int start = Math.max(0, display.size()
                     - Math.max(1, maxEntries));
-            int i = 0;
-            for (org.json.JSONObject e : eventHistory) {
-                if (i++ < start) continue;
+            for (int di = start; di < display.size(); di++) {
+                AegisLogic.JournalEntry je = display.get(di);
+                org.json.JSONObject e = raw.get(je.lastIndex);
                 if (b.length() > 0) { b.append("\n"); lineNo++; }
                 entryStarts.add(b.length());
                 // Màu theo state thật của sự kiện, không suy từ chữ tiêu đề.
@@ -3532,16 +4254,21 @@ public final class FloatingButton {
                 String agent = e.optString("agentVi");
                 if (agent.isEmpty()) agent = agentViForState(e.optString("state"));
                 b.append(icon)
-                 .append(fmt.format(new java.util.Date(e.optLong("atMs"))))
+                 .append(fmt.format(new java.util.Date(je.lastAtMs)))
                  .append(" · ").append(agent)
                  .append(" · ").append(title0);
                 int total = e.optInt("stepTotal");
                 if (total > 0) b.append(" · bước ").append(e.optInt("stepCurrent"))
                     .append("/").append(total)
                     .append(" · ").append(Math.max(0, e.optInt("percent"))).append("%");
-                String err = e.optString("errorVi");
+                if (je.repeat > 1) b.append(" · ×").append(je.repeat);
+                // Journal panel là mặt người dùng: mã thô map thân
+                // thiện, bản thô giữ trong eventHistory/status.
+                String err = AegisLogic.friendlyErrorVi(
+                        e.optString("errorVi"));
                 if (!err.isEmpty()) b.append(" · lỗi: ").append(err);
-                String det = e.optString("detailVi");
+                String det = AegisLogic.friendlyErrorVi(
+                        e.optString("detailVi"));
                 if (!e.optString("doneDetailVi").isEmpty())
                     det += (det.isEmpty() ? "" : "\n") + "Đã xong: "
                             + e.optString("doneDetailVi");
@@ -3634,6 +4361,48 @@ public final class FloatingButton {
         // (scrolledAway=false) vẫn là fling đang chạy, không tắt
         // flingActive; chỉ settled check mới tắt khi dừng thật.
         if (!journalUserTouching) scheduleJournalSettledCheck();
+    }
+    /** Mở panel lần đầu/mở lại/chuyển về tab Nhật ký: cuộn sẵn
+     *  tới dòng mới nhất (Hào báo 0.9.118: lần đầu hiện dòng cũ
+     *  nhất vì updateJournal text không đổi thì return sớm và
+     *  expand không cuộn). Đang xem lịch sử (chạm/fling/vuốt lên
+     *  chưa thả đủ 5 giây) thì giữ vị trí; thả đủ 5 giây tự về
+     *  mới nhất như quy tắc thường. Cuộn sau layout (post lồng
+     *  post): panel vừa VISIBLE chưa đo chiều cao, fullScroll
+     *  ngay có thể về 0. Kiểm lại gate lúc post chạy. */
+    private static void scrollJournalToLatestOnOpen() {
+        if (!expanded || !"journal".equals(panelPage)
+                || journalScroll == null || journalView == null)
+            return;
+        if (!AegisLogic.journalScrollToLatestOnOpen(
+                journalUserTouching, journalReleasedAtMs,
+                journalLastScrollChangeAtMs,
+                System.currentTimeMillis(), journalScrolledAway,
+                journalFlingActive)) return;
+        final android.widget.ScrollView jScroll = journalScroll;
+        jScroll.post(() -> {
+            if (journalScroll != jScroll || !expanded
+                    || !"journal".equals(panelPage)) return;
+            if (!AegisLogic.journalScrollToLatestOnOpen(
+                    journalUserTouching, journalReleasedAtMs,
+                    journalLastScrollChangeAtMs,
+                    System.currentTimeMillis(), journalScrolledAway,
+                    journalFlingActive)) return;
+            journalScrolledAway = false;
+            journalFlingActive = false;
+            journalReleasedAtMs = 0;
+            jScroll.fullScroll(View.FOCUS_DOWN);
+            // Layout lượt hai (panel/compact/keyboard adjust) có
+            // thể đổi chiều cao khung sau post đầu: cuộn lại một
+            // nhịp nữa nếu vẫn không bị người dùng giữ lịch sử.
+            jScroll.post(() -> {
+                if (journalScroll != jScroll || !expanded
+                        || !"journal".equals(panelPage)
+                        || journalUserTouching || journalFlingActive
+                        || journalScrolledAway) return;
+                jScroll.fullScroll(View.FOCUS_DOWN);
+            });
+        });
     }
     private static void updateJournal() {
         if (journalView == null) return;
@@ -3896,28 +4665,36 @@ public final class FloatingButton {
             }
         }, "floating-cancel").start();
     }
+    /** Gỡ một cửa sổ mồ côi; gỡ không hết thì ẩn hẳn (GONE+alpha 0)
+     *  để màn hình chỉ còn một icon/bubble, caller giữ tham chiếu
+     *  quét tiếp tới khi thật sự detached. */
+    private static void sweepOrphan(View orphan) {
+        if (orphan == null) return;
+        try {
+            orphan.setVisibility(View.GONE);
+            orphan.setAlpha(0f);
+        } catch (Throwable ignored) {}
+        try {
+            WindowManager ow = (WindowManager) orphan.getContext()
+                    .getSystemService(Context.WINDOW_SERVICE);
+            if (ow != null) ow.removeViewImmediate(orphan);
+        } catch (Throwable ignored) {}
+        if (orphan.isAttachedToWindow())
+            lastAttachError = "orphan_hidden_single_icon_guard";
+    }
     private static void attach(Context ctx) {
         appContext = ctx.getApplicationContext();
         if (root != null || !LocalAgent.enabled) return;
-        // Một icon chính duy nhất: root mồ côi còn attached thì gỡ
-        // trước; gỡ không hết thì KHÔNG tạo icon thứ hai.
-        if (orphanRoot != null) {
-            try {
-                WindowManager ow = (WindowManager) orphanRoot.getContext()
-                        .getSystemService(Context.WINDOW_SERVICE);
-                if (ow != null) ow.removeViewImmediate(orphanRoot);
-            } catch (Throwable ignored) {}
-            if (orphanRoot.isAttachedToWindow()) {
-                // Gỡ không hết: ẩn hẳn mồ côi rồi mới attach, màn
-                // hình chỉ còn MỘT icon dù cửa sổ cũ chưa chết.
-                try {
-                    orphanRoot.setVisibility(View.GONE);
-                    orphanRoot.setAlpha(0f);
-                } catch (Throwable ignored) {}
-                lastAttachError = "orphan_hidden_single_icon_guard";
-            }
+        // Một icon chính duy nhất: quét root/bubble mồ côi trước;
+        // gỡ không hết thì ẩn hẳn và GIỮ tham chiếu quét tiếp ở
+        // attach/ensure sau, không null bỏ cửa sổ cũ tự hiện lại.
+        sweepOrphan(orphanRoot);
+        if (orphanRoot != null && !orphanRoot.isAttachedToWindow())
             orphanRoot = null;
-        }
+        sweepOrphan(orphanBubbleRoot);
+        if (orphanBubbleRoot != null
+                && !orphanBubbleRoot.isAttachedToWindow())
+            orphanBubbleRoot = null;
         overlayPermission = Settings.canDrawOverlays(ctx);
         ControlAccessibilityService a11y = AppState.accessibility;
         // Đo thật HyperOS 29/12/2026: TYPE_APPLICATION_OVERLAY hiện ở
@@ -3933,10 +4710,12 @@ public final class FloatingButton {
         WindowManager wm = (WindowManager) base.getSystemService(Context.WINDOW_SERVICE);
         if (wm == null) { lastAttachError = "no_window_manager"; return; }
         // Gỡ bubble cũ còn sót từ attach trước (tham chiếu sắp bị ghi
-        // đè): một bubble duy nhất, không hộp thoại cũ chồng sau.
+        // đè): một bubble duy nhất, gỡ không hết giữ orphan quét tiếp.
         if (bubbleRoot != null) {
-            try { wm.removeView(bubbleRoot); } catch (Exception ignored) {}
-            bubbleRoot = null; bubbleParams = null;
+            sweepOrphan(bubbleRoot);
+            if (bubbleRoot.isAttachedToWindow())
+                orphanBubbleRoot = bubbleRoot;
+            bubbleRoot = null; bubbleParams = null; bubbleChildrenDockSide = ""; bubbleFrozenDockSide = "";
         }
 
         try { dockSide = base.getSharedPreferences("floating", Context.MODE_PRIVATE)
@@ -3968,12 +4747,24 @@ public final class FloatingButton {
         bubbleRoot.setClickable(false); bubbleRoot.setFocusable(false);
         detailBubble = new LinearLayout(base);
         detailBubble.setOrientation(LinearLayout.VERTICAL);
-        detailBubble.setPadding(dp(base,12), dp(base,8), dp(base,12), dp(base,8));
+        detailBubble.setPadding(dp(base,12), dp(base,10), dp(base,12), dp(base,10));
         detailBubble.setVisibility(View.GONE);
         detailTitle = new TextView(base);
         detailTitle.setTextColor(Color.rgb(241,245,249)); detailTitle.setTextSize(13);
         detailTitle.setTypeface(Typeface.DEFAULT_BOLD); detailTitle.setEllipsize(null);
         detailBubble.addView(detailTitle);
+        detailStale = new TextView(base);
+        detailStale.setTextColor(Color.rgb(251,191,36));
+        detailStale.setTextSize(12);
+        detailStale.setTypeface(Typeface.DEFAULT_BOLD);
+        detailStale.setEllipsize(null);
+        detailStale.setPadding(dp(base,8), dp(base,6), dp(base,8), dp(base,6));
+        detailStale.setVisibility(View.GONE);
+        LinearLayout.LayoutParams staleLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        staleLp.topMargin = dp(base,6);
+        detailBubble.addView(detailStale, staleLp);
         detailText = new TextView(base);
         detailText.setTextColor(Color.rgb(241,245,249)); detailText.setTextSize(12);
         detailText.setEllipsize(null);
@@ -4030,6 +4821,16 @@ public final class FloatingButton {
                     LinearLayout.LayoutParams.WRAP_CONTENT));
         }
         bubbleRoot.setVisibility(View.GONE);
+        bubbleRoot.addOnAttachStateChangeListener(
+                new View.OnAttachStateChangeListener() {
+                    @Override public void onViewAttachedToWindow(View v) {
+                        if (bubbleRoot == v) {
+                            bubbleAttachPendingSinceMs = 0;
+                            lastBubbleAttachError = "";
+                        }
+                    }
+                    @Override public void onViewDetachedFromWindow(View v) {}
+                });
         topRow.addView(circle, new LinearLayout.LayoutParams(size, size));
         container.addView(topRow, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -4122,7 +4923,7 @@ public final class FloatingButton {
                 LinearLayout.LayoutParams.WRAP_CONTENT));
 
         input = new EditText(base);
-        input.setHint("Ví dụ: Mở Zalo");
+        input.setHint("Nhập yêu cầu của bạn");
         input.setHintTextColor(Color.rgb(148,163,184));
         input.setTextColor(Color.WHITE);
         input.setMinLines(1); input.setMaxLines(3);
@@ -4364,8 +5165,8 @@ public final class FloatingButton {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         actionRowLp.bottomMargin = dp(base,8);
         panel.addView(actionRow, actionRowLp);
-        // Ba trang: Nhật ký | Helper | Danh sách AI, vuốt ngang hoặc
-        // chạm tab; xem được lúc AI đang thao tác máy.
+        // Hai trang: Nhật ký | Helper, vuốt ngang hoặc chạm tab;
+        // xem được lúc AI đang thao tác máy. Không Danh sách AI.
         pageTabs = new LinearLayout(base);
         pageTabs.setOrientation(LinearLayout.HORIZONTAL);
         pageTabs.setPadding(0, 0, 0, dp(base,8));
@@ -4379,13 +5180,7 @@ public final class FloatingButton {
         helperTab.setContentDescription("Trang trạng thái helper");
         helperTab.setTextSize(13); helperTab.setMinHeight(dp(base,48));
         helperTab.setOnClickListener(v -> showPanelPage(base, "helper"));
-        agentsTab = new Button(base);
-        agentsTab.setAllCaps(false); agentsTab.setText("Danh sách AI");
-        agentsTab.setContentDescription(
-                "Trang danh sách AI Lead và sáu subagent");
-        agentsTab.setTextSize(13); agentsTab.setMinHeight(dp(base,48));
-        agentsTab.setOnClickListener(v -> showPanelPage(base, "agents"));
-        for (Button tab : new Button[]{journalTab, helperTab, agentsTab}) {
+        for (Button tab : new Button[]{journalTab, helperTab}) {
             tab.setMinWidth(0);
             tab.setSingleLine(true);
             tab.setPadding(dp(base, 4), 0, dp(base, 4), 0);
@@ -4393,10 +5188,8 @@ public final class FloatingButton {
         LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(0, dp(base,48), 1f);
         tabLp.rightMargin = dp(base,8);
         pageTabs.addView(journalTab, tabLp);
-        LinearLayout.LayoutParams tabLp2 = new LinearLayout.LayoutParams(0, dp(base,48), 0.85f);
-        tabLp2.rightMargin = dp(base,8);
-        pageTabs.addView(helperTab, tabLp2);
-        pageTabs.addView(agentsTab, new LinearLayout.LayoutParams(0, dp(base,48), 1.35f));
+        pageTabs.addView(helperTab,
+                new LinearLayout.LayoutParams(0, dp(base,48), 1f));
         panel.addView(pageTabs, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         panelPageFrame = new FrameLayout(base);
@@ -4471,22 +5264,6 @@ public final class FloatingButton {
                 ScrollView.LayoutParams.WRAP_CONTENT));
         renderHelperCards();
         panelPageFrame.addView(helperScroll, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        agentsList = new LinearLayout(base);
-        agentsList.setOrientation(LinearLayout.VERTICAL);
-        agentsList.setPadding(0, dp(base,4), 0, dp(base,4));
-        agentsScroll = new ScrollView(base);
-        agentsScroll.setVerticalScrollBarEnabled(false);
-        agentsScroll.setFillViewport(true);
-        agentsScroll.setVerticalFadingEdgeEnabled(true);
-        agentsScroll.setFadingEdgeLength(dp(base,16));
-        agentsScroll.setClipToPadding(false);
-        agentsScroll.setOnTouchListener(panelSwipeListener(base));
-        agentsScroll.addView(agentsList, new ScrollView.LayoutParams(
-                ScrollView.LayoutParams.MATCH_PARENT,
-                ScrollView.LayoutParams.WRAP_CONTENT));
-        renderAgentCards();
-        panelPageFrame.addView(agentsScroll, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         LinearLayout.LayoutParams journalLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(base, 160));
@@ -4659,24 +5436,67 @@ public final class FloatingButton {
 
         root = container;
         attachOwner = a11y != null ? a11y : base;
+        attachPendingSinceMs = System.currentTimeMillis();
+        container.addOnAttachStateChangeListener(
+                new View.OnAttachStateChangeListener() {
+                    @Override public void onViewAttachedToWindow(View v) {
+                        if (root == v) attachPendingSinceMs = 0;
+                    }
+                    @Override public void onViewDetachedFromWindow(View v) {}
+                });
         try {
             container.setVisibility(View.VISIBLE);
             container.setAlpha(1f);
             wm.addView(container, params);
-            // Một bubble duy nhất: gỡ cửa sổ bubble cũ còn sót trước
-            // khi gắn bubble mới (reattach sau cài đè/rebind).
-            try { wm.removeView(bubbleRoot); } catch (Exception ignored) {}
-            try { wm.addView(bubbleRoot, bubbleParams); } catch (Exception ignored) {}
+            boolean bubbleAdded = false;
+            try {
+                bubbleAttachPendingSinceMs = System.currentTimeMillis();
+                wm.addView(bubbleRoot, bubbleParams);
+                bubbleAdded = true;
+                lastBubbleAttachError = "";
+            } catch (Exception e) {
+                // Không nuốt lỗi bubble: status/audit thấy ngay,
+                // ensureVisible probe re-add + gia hạn cửa sổ.
+                lastBubbleAttachError = "attach_addView:"
+                        + e.getClass().getSimpleName() + ":"
+                        + e.getMessage();
+                if (appContext != null) AppState.audit(appContext,
+                        "BUBBLE_ATTACH_FAILED", lastBubbleAttachError);
+            }
             refreshSingleIcon();
+            // Detach/attach cắt ngang ý định hiện (đổi owner):
+            // gia hạn trọn cửa sổ + hẹn self-heal, không để bubble
+            // hết hạn trong lúc gắn lại. Quá 10 giây không hồi sinh.
+            if (bubbleAdded && bubbleDetachIntentRecent(
+                    System.currentTimeMillis())) {
+                extendBubbleWindow();
+                scheduleBubbleSelfHeal(bubbleIntentId);
+            } else if (!bubbleAdded) {
+                // Giữ detach-intent cho ensure probe re-add kịp
+                // trong 10 giây; root đã gắn nên probe chạy được.
+                main.post(FloatingButton::probeBubbleWindow);
+            } else {
+                bubbleDetachIntentAtMs = 0;
+            }
+            // Reattach giữa cửa sổ bubble đang hiện (vd đổi owner
+            // Trợ năng lúc done giữ): bubbleRoot/detailBubble mới
+            // mặc định GONE, phải khôi phục đúng trạng thái đang
+            // hiện theo bubbleShownAtMs/bubbleAutoHidden hiện tại,
+            // không reset đồng hồ giữ. updateDetailBubble tự ẩn
+            // nếu đã quá cửa sổ/idle/panel mở.
+            main.post(FloatingButton::updateDetailBubble);
             attachCount++; attachCounted = true;
             lastAttachError = "";
             AppState.audit(ctx, "FLOATING_ON", "type=" + overlayType);
         } catch (Throwable e) {
             // AddView lỗi giữa chừng: gỡ container/bubble đã gắn một
             // phần, không để cửa sổ mồ côi thành icon thứ hai/crash.
-            try { wm.removeViewImmediate(container); } catch (Throwable ignored) {}
-            try { wm.removeViewImmediate(bubbleRoot); } catch (Throwable ignored) {}
+            sweepOrphan(container);
+            sweepOrphan(bubbleRoot);
             if (container.isAttachedToWindow()) orphanRoot = container;
+            if (bubbleRoot != null && bubbleRoot.isAttachedToWindow())
+                orphanBubbleRoot = bubbleRoot;
+            attachPendingSinceMs = 0;
             root = null; attachOwner = null;
             lastAttachError = e.getClass().getSimpleName() + ": " + e.getMessage();
             AppState.audit(ctx, "FLOATING_FAILED", lastAttachError);
@@ -4930,12 +5750,10 @@ public final class FloatingButton {
         }
         container.post(() -> adjustExpandedForKeyboard(base));
         stylePanelTabs(base);
-        if ("agents".equals(panelPage)) renderAgentCards();
-        else if ("helper".equals(panelPage)) refreshHelperPanel();
-        else updateJournal();
+        if ("helper".equals(panelPage)) refreshHelperPanel();
+        else { updateJournal(); scrollJournalToLatestOnOpen(); }
         main.removeCallbacks(helperPanelRefresh);
         main.postDelayed(helperPanelRefresh, 2000);
-        restartAgentsTick();
         // AI đang thao tác máy mà mở panel: co gọn ngay, AI tiếp tục.
         if (phoneOpActive && !panelCompact) {
             panelAutoCompact = true;
@@ -4975,7 +5793,6 @@ public final class FloatingButton {
         boolean wasExpanded = expanded;
         expanded = false;
         main.removeCallbacks(helperPanelRefresh);
-        main.removeCallbacks(agentsTick);
         if (circle != null) circle.setContentDescription("Mở khung Hỏi Aegis");
         if (panel != null) panel.setVisibility(View.GONE);
         // Khôi phục compact landscape: icon nổi một mình luôn 64dp.
@@ -5081,17 +5898,20 @@ public final class FloatingButton {
     private static void detach() {
         savedIconY = -1;
         iconDragging = false;
+        // Đang có ý định hiện bubble mà detach cắt ngang: nhớ mốc
+        // để attach/ensure gia hạn cửa sổ (tối đa 10 giây), thay
+        // vì bubbleShownAtMs cũ hết hạn trong lúc gắn lại.
+        if (bubbleIntentVisible(System.currentTimeMillis()))
+            bubbleDetachIntentAtMs = System.currentTimeMillis();
+        bubbleAttachPendingSinceMs = 0;
         if (root == null) {
             // Bubble mồ côi (root đã null nhưng cửa sổ bubble còn):
             // gỡ luôn, không để hộp thoại cũ chồng sau bubble mới.
             if (bubbleRoot != null) {
-                try {
-                    WindowManager wm0 = (WindowManager) bubbleRoot
-                            .getContext().getSystemService(
-                                    Context.WINDOW_SERVICE);
-                    if (wm0 != null) wm0.removeView(bubbleRoot);
-                } catch (Exception ignored) {}
-                bubbleRoot = null; bubbleParams = null;
+                sweepOrphan(bubbleRoot);
+                if (bubbleRoot.isAttachedToWindow())
+                    orphanBubbleRoot = bubbleRoot;
+                bubbleRoot = null; bubbleParams = null; bubbleChildrenDockSide = ""; bubbleFrozenDockSide = "";
                 detailBubble = null; bubbleScroll = null;
             }
             // Root đã null nhưng view con còn stale: null CẢ HAI nút
@@ -5105,7 +5925,12 @@ public final class FloatingButton {
         }
         Context base = root.getContext();
         WindowManager wm = (WindowManager) base.getSystemService(Context.WINDOW_SERVICE);
-        try { if (wm != null && bubbleRoot != null) wm.removeView(bubbleRoot); } catch (Exception ignored) {}
+        if (bubbleRoot != null) {
+            sweepOrphan(bubbleRoot);
+            if (bubbleRoot.isAttachedToWindow())
+                orphanBubbleRoot = bubbleRoot;
+        }
+        attachPendingSinceMs = 0;
         // Detach/gắn lại icon không xóa chủ lane đang chạy; deadline của
         // từng token vẫn tự gỡ đúng chủ, gắn lại hiện đúng cờ còn lại.
         // Bounds/gap/side reset [-1]/-1/none, không stale sau detach.
@@ -5126,8 +5951,13 @@ public final class FloatingButton {
         }
         bubbleGeneration++;
         if (pendingSingleTap != null) { main.removeCallbacks(pendingSingleTap); pendingSingleTap = null; }
-        root = null; attachOwner = null; circle = null; idleButton = null; cancelButton = null; confirmButton = null; actionRow = null; cancelDesiredVisible = false; cancelVisibilityGeneration++; badge = null; panel = null; input = null; status = null; statusCard = null; journalView = null; journalScroll = null; helperView = null; helperList = null; helperScroll = null; confirmText = null; confirmScroll = null; panelTitle = null; confirmInFlightId = ""; panelPageFrame = null; pageTabs = null; journalTab = null; helperTab = null; agentsTab = null; agentsList = null; agentsScroll = null; statusIcon = null; orbView = null; statusOrb = null; statusElapsed = null; iconView = null; detailBubble = null; bubbleScroll = null; bubbleRoot = null; topRowView = null; panelDivider = null; inputRowView = null; bubbleParams = null; bubbleArrow = null; detailTitle = null; detailText = null; detailNext = null; detailMeta = null; main.removeCallbacks(heartbeat);
+        root = null; attachOwner = null; circle = null; idleButton = null; cancelButton = null; confirmButton = null; actionRow = null; cancelDesiredVisible = false; cancelVisibilityGeneration++; badge = null; panel = null; input = null; status = null; statusCard = null; journalView = null; journalScroll = null; helperView = null; helperList = null; helperScroll = null; confirmText = null; confirmScroll = null; panelTitle = null; confirmInFlightId = ""; panelPageFrame = null; pageTabs = null; journalTab = null; helperTab = null; statusIcon = null; orbView = null; statusOrb = null; statusElapsed = null; iconView = null; detailBubble = null; bubbleScroll = null; bubbleRoot = null; topRowView = null; panelDivider = null; inputRowView = null; bubbleParams = null; bubbleArrow = null; bubbleFrozenDockSide = ""; bubbleChildrenDockSide = ""; detailTitle = null; detailText = null; detailNext = null; detailStale = null; detailMeta = null; main.removeCallbacks(heartbeat);
         expanded = false;
+        journalUserTouching = false;
+        journalScrolledAway = false;
+        journalFlingActive = false;
+        journalReleasedAtMs = 0;
+        journalLastScrollChangeAtMs = 0;
     }
 
 
@@ -5135,12 +5965,34 @@ public final class FloatingButton {
     private static final class AfkSlideView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Runnable onActivate;
-        private float progress = 0f, downX = 0f; private boolean dragging = false, fired = false;
+        private float progress = 0f, displayProgress = 0f, downX = 0f;
+        private float dragStartProgress = 0f;
+        private boolean dragging = false, fired = false;
+        private android.animation.ValueAnimator settleAnimator;
         AfkSlideView(Context c, Runnable onActivate) {
             super(c); this.onActivate = onActivate; setWillNotDraw(false);
             setClickable(true); setFocusable(true);
         }
-        void reset() { progress = 0f; dragging = false; fired = false; invalidate(); }
+        void reset() {
+            if (settleAnimator != null) settleAnimator.cancel();
+            progress = 0f; displayProgress = 0f;
+            dragging = false; fired = false; invalidate();
+        }
+        /** Thả sớm: thumb trượt mượt về 0 (ease-out), không nhảy
+         *  cứng; ngưỡng bật vẫn đúng 80% ở onTouchEvent. */
+        private void settleTo(float target) {
+            if (settleAnimator != null) settleAnimator.cancel();
+            settleAnimator = android.animation.ValueAnimator
+                    .ofFloat(displayProgress, target);
+            settleAnimator.setDuration(260);
+            settleAnimator.setInterpolator(
+                    new android.view.animation.DecelerateInterpolator(1.6f));
+            settleAnimator.addUpdateListener(a -> {
+                displayProgress = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            settleAnimator.start();
+        }
         float progressForStatus() { return progress; }
         @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); reset(); }
         @Override protected void onVisibilityChanged(View changedView, int visibility) {
@@ -5151,17 +6003,34 @@ public final class FloatingButton {
             float trackW = Math.max(1, getWidth() - getHeight());
             switch (e.getAction()) {
                 case MotionEvent.ACTION_DOWN:
-                    if (e.getX() <= getHeight() * 1.2f) { dragging = true; fired = false; downX = e.getX(); getParent().requestDisallowInterceptTouchEvent(true); return true; }
+                    if (e.getX() <= getHeight() * 1.2f) {
+                        if (settleAnimator != null) settleAnimator.cancel();
+                        dragging = true; fired = false; downX = e.getX();
+                        progress = displayProgress;
+                        dragStartProgress = displayProgress;
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                        return true;
+                    }
                     return false;
                 case MotionEvent.ACTION_MOVE:
                     if (!dragging) return false;
-                    progress = Math.max(0f, Math.min(1f, (e.getX() - downX) / trackW));
+                    // Kéo trực tiếp: display bám tay 1:1, mượt ở
+                    // thả-về-0 + glow ngưỡng, không lag cảm ứng.
+                    progress = Math.max(0f, Math.min(1f,
+                            dragStartProgress
+                                    + (e.getX() - downX) / trackW));
+                    displayProgress = progress;
                     invalidate(); return true;
                 case MotionEvent.ACTION_UP: case MotionEvent.ACTION_CANCEL:
                     if (!dragging) return false;
                     dragging = false;
-                    if (progress >= 0.8f && !fired) { fired = true; progress = 1f; invalidate(); onActivate.run(); reset(); }
-                    else { progress = 0f; invalidate(); }
+                    if (AegisLogic.afkShouldActivate(progress) && !fired) {
+                        fired = true; progress = 1f; displayProgress = 1f;
+                        invalidate(); onActivate.run(); reset();
+                    } else {
+                        progress = AegisLogic.afkReleaseProgress(progress);
+                        settleTo(0f);
+                    }
                     return true;
             }
             return super.onTouchEvent(e);
@@ -5176,13 +6045,13 @@ public final class FloatingButton {
             paint.setColor(Color.argb(90, 125, 211, 252));
             canvas.drawRoundRect(1, 1, w - 1, h - 1, r, r, paint);
             // Fill theo tiến trình kéo
-            if (progress > 0) {
+            if (displayProgress > 0) {
                 paint.setStyle(Paint.Style.FILL); paint.setColor(Color.argb(70, 56, 189, 248));
-                canvas.drawRoundRect(0, 0, h + (w - h) * progress, h, r, r, paint);
+                canvas.drawRoundRect(0, 0, h + (w - h) * displayProgress, h, r, r, paint);
             }
             // Note mờ ngay trong thanh, mờ dần khi kéo
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Color.argb((int)(190 * (1 - Math.max(0f, progress - .55f) * 1.8f)), 203, 213, 225));
+            paint.setColor(Color.argb((int)(190 * (1 - Math.max(0f, displayProgress - .55f) * 1.8f)), 203, 213, 225));
             paint.setTextAlign(Paint.Align.CENTER); paint.setTypeface(Typeface.DEFAULT);
             // 13sp theo scaledDensity (tôn trọng cỡ chữ hệ thống), không
             // marquee chạy chữ nữa: dài quá thì cắt ellipsis tĩnh.
@@ -5223,8 +6092,30 @@ public final class FloatingButton {
                 canvas.drawText(afkText, afkX,
                         h / 2f - (fm.ascent + fm.descent) / 2f, paint);
             }
+            // Sao trail + glow khi gần/qua ngưỡng 80%: độc đáo
+            // nhưng trong đúng khung thanh cũ, không phình panel.
+            if (displayProgress > 0.02f) {
+                paint.setStyle(Paint.Style.FILL);
+                for (int i = 1; i <= 3; i++) {
+                    float sx = r + (w - h) * displayProgress
+                            - h * 0.28f * i;
+                    if (sx < r) break;
+                    paint.setColor(Color.argb(
+                            (int) (120 * displayProgress / i),
+                            186, 230, 253));
+                    canvas.drawCircle(sx,
+                            r + (i % 2 == 0 ? -r * .28f : r * .28f),
+                            Math.max(1.5f, r * .05f), paint);
+                }
+            }
+            if (displayProgress >= AegisLogic.AFK_ACTIVATE_THRESHOLD) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(Math.max(2f, h * .045f));
+                paint.setColor(Color.argb(200, 52, 211, 153));
+                canvas.drawRoundRect(1, 1, w - 1, h - 1, r, r, paint);
+            }
             // Thumb trăng Minimal Ring
-            float cx = r + (w - h) * progress, cy = r, tr = r * .86f;
+            float cx = r + (w - h) * displayProgress, cy = r, tr = r * .86f;
             paint.setStyle(Paint.Style.FILL); paint.setColor(Color.rgb(10,16,28));
             canvas.drawCircle(cx, cy, tr, paint);
             paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(Math.max(1.5f, tr * .055f));
@@ -5527,6 +6418,13 @@ public final class FloatingButton {
             canvas.drawCircle(cx, cy, r, paint);
             paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(Math.max(1.5f, r * .035f));
             paint.setColor(Color.rgb(203, 213, 225)); canvas.drawCircle(cx, cy, r, paint);
+            // Nhận diện Aegis: vòng ngoài mảnh màu trạng thái
+            // (vòng kép khiên), vẫn trong Ø visual cũ, không đổi
+            // ô chạm/hành vi chạm-kéo.
+            paint.setStrokeWidth(Math.max(1.5f, r * .03f));
+            paint.setColor(Color.argb(110, Color.red(color),
+                    Color.green(color), Color.blue(color)));
+            canvas.drawCircle(cx, cy, r * .94f, paint);
             float rr = r * .84f;
             oval.set(cx - rr, cy - rr, cx + rr, cy + rr);
             paint.setStrokeCap(Paint.Cap.ROUND); paint.setStrokeWidth(Math.max(4f, r * .11f));
@@ -5542,8 +6440,18 @@ public final class FloatingButton {
                         : "cancelled".equals(state) ? "×"
                         : "stuck".equals(state) ? "!" : "";
                 if (symbol.isEmpty()) {
-                    paint.setStyle(Paint.Style.FILL); paint.setColor(Color.rgb(15, 23, 42));
-                    canvas.drawCircle(cx, cy, r * .16f, paint);
+                    // Lõi kim cương Aegis thay chấm tròn generic.
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(Color.rgb(15, 23, 42));
+                    Path core = new Path();
+                    core.moveTo(cx, cy - r * .20f);
+                    core.lineTo(cx + r * .15f, cy);
+                    core.lineTo(cx, cy + r * .20f);
+                    core.lineTo(cx - r * .15f, cy);
+                    core.close();
+                    canvas.drawPath(core, paint);
+                    paint.setColor(color);
+                    canvas.drawCircle(cx, cy, r * .055f, paint);
                 } else {
                     drawCenteredStatusSymbol(canvas, cx, cy, r, color, symbol);
                 }
@@ -5558,7 +6466,7 @@ public final class FloatingButton {
                     || interleaved || phoneOpActive) {
                 float pulse = .5f + .5f * (float) Math.sin(phase * Math.PI * 2);
                 paint.setColor(color);
-                if (executionStepTotal > 0) {
+                if (AegisLogic.showStepPercent(systemPhaseActive, phoneOpActive, executionStepTotal)) {
                     float frac = AegisLogic.progressFraction(completedSteps,
                             executionStepTotal, executionSubCurrent,
                             executionSubTotal);
@@ -5585,13 +6493,13 @@ public final class FloatingButton {
                     paint.setTextAlign(Paint.Align.CENTER);
                     paint.setTypeface(Typeface.DEFAULT_BOLD);
                     paint.setTextSize(sp(AegisLogic.ICON_SECONDARY_TEXT_SP));
-                    String under = executionStepTotal > 0
+                    String under = AegisLogic.showStepPercent(systemPhaseActive, phoneOpActive, executionStepTotal)
                             ? AegisLogic.progressPercent(completedSteps,
                                     executionStepTotal, executionSubCurrent,
                                     executionSubTotal) + "%"
                             : phaseSec + "s";
                     canvas.drawText(under, cx, cy + r * .58f, paint);
-                } else if (executionStepTotal > 0) {
+                } else if (AegisLogic.showStepPercent(systemPhaseActive, phoneOpActive, executionStepTotal)) {
                     paint.setTextSize(sp(AegisLogic.ICON_PRIMARY_TEXT_SP));
                     Paint.FontMetrics fm = paint.getFontMetrics();
                     canvas.drawText(AegisLogic.progressPercent(completedSteps,

@@ -177,27 +177,20 @@ case("panel_compact_width_matches_panel",
      f"; bản 0.9.112 tràn {panel_w - compact_w}dp cắt trái"
      " (evidence confirm.png cắt 'Hỏi Aegis'/đầu dòng, title 'thu nhỏ')")
 
-# Tab wrap: bề rộng tab + Button mặc định (minWidth/padding) + singleLine.
+# Panel 2 tab Nhật ký|Helper (Hào bỏ Danh sách AI 30/12/2026):
+# không tab/thẻ agents thừa, tab còn lại singleLine không wrap.
 inner_full = panel_w - 2 * pad
 inner_compact = compact_w - 2 * pad
-weights = [float(x) for x in re.findall(
-    r"new LinearLayout\.LayoutParams\(0, dp\(base,48\), ([\d.]+)f\)",
-    FB[FB.find("pageTabs = new LinearLayout"):][:2500])]
-wsum = sum(weights) if len(weights) == 3 else 3.0
-w_agents = weights[2] if len(weights) == 3 else 1.0
-tab_full = (inner_full - 16) * w_agents / wsum
-tab_compact = (inner_compact - 16) * w_agents / wsum
 tab_src = FB[FB.find("pageTabs = new LinearLayout"):]
 tab_src = tab_src[:tab_src.find("panel.addView(pageTabs")]
 tab_guarded = ("setSingleLine(true)" in tab_src
-               and ("setMinWidth(0)" in tab_src
-                    or "setPadding" in tab_src))
-case("panel_tab_danh_sach_ai_no_wrap", tab_guarded,
-     f"tab Danh sách AI rộng full={tab_full:.1f}dp compact={tab_compact:.1f}dp (weight {weights})"
-     f" (panel {panel_w}/{compact_w}dp - padding {2*pad}dp - margin 16dp)/3;"
-     " tab Button 13sp setSingleLine+minWidth0+padding4dp"
-     f" (FloatingButton.java:{line_of(FB, 'agentsTab.setText')}) ->"
-     " 'Danh sách AI' wrap 2 dòng ở compact (evidence confirm.png)")
+               and "setMinWidth(0)" in tab_src
+               and "agentsTab" not in FB
+               and "renderAgentCards" not in FB
+               and 'new Button[]{journalTab, helperTab}' in FB)
+case("panel_two_tabs_no_agents_no_wrap", tab_guarded,
+     "panel chỉ Nhật ký|Helper, không Danh sách AI/tab thừa; "
+     "tab 13sp setSingleLine+minWidth0+padding4dp")
 
 # ---------- 3. bubbleBounds/panelBounds/confirmBounds tọa độ màn hình --
 uses_screen = all(s in FB for s in (
@@ -243,7 +236,7 @@ case("bubble_meta_agent_matches_phase",
      f" (FloatingButton.java:{line_of(FB, 'String agent = showSmall')});"
      " pha Debug không small-op vẫn ghi 'Lead · Bước x/y' — trái yêu"
      " cầu agent đúng pha (policy lead_general... trong status cần"
-     " đổi cùng lúc, chi tiết subagent vẫn chỉ ở tab Danh sách AI)")
+     " đổi cùng lúc; bubble Đang/Sắp + agent thao tác máy)")
 
 # ---------- 5+6. JVM thật: journal 5s + confirm layout ----------
 harness = """

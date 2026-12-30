@@ -29,11 +29,10 @@ BUILD_STEP=0
 progress() { # step completed title
   BUILD_STEP="$1"
   python3 "$ROOT/aegis_progress.py" emit --agent Code-Main --state processing \
-    --title "$3" --detail "Build APK 0.9.116 (versionCode 140): $3" \
-    --done-detail "Đã xong $2/6 bước build" \
+    --title "$3" --detail "Build APK 0.9.118 (versionCode 142): $3" \
+    --done-detail "Build đang chạy" \
     --next-detail "Bước build tiếp theo hoặc UI/Debug kiểm" \
-    --step "$1" --total 6 --completed "$2" \
-    --sub-current "$2" --sub-total 6 >/dev/null \
+    --step 0 --total 0 --completed 0 >/dev/null \
     || echo "[build] progress FAIL step $1 (không chặn build)" >&2
 }
 progress_fail() {
@@ -41,8 +40,7 @@ progress_fail() {
   python3 "$ROOT/aegis_progress.py" emit --agent Code-Main --state stuck \
     --title "Build APK bị kẹt" --detail "Bước $BUILD_STEP/6 thoát mã $code" \
     --next-detail "Đọc log build, sửa lỗi rồi build lại" \
-    --step "$BUILD_STEP" --total 6 \
-    --completed "$((BUILD_STEP > 0 ? BUILD_STEP - 1 : 0))" \
+    --step 0 --total 0 --completed 0 \
     --error "build.sh bước $BUILD_STEP thoát mã $code" >/dev/null \
     || echo "[build] progress FAIL stuck (không chặn)" >&2
   exit "$code"
@@ -64,8 +62,8 @@ echo "[2/6] aapt2 link (manifest + resources -> APK khung + R.java)"
   --java "$WORK/gen" \
   --min-sdk-version 30 \
   --target-sdk-version 34 \
-  --version-code 140 \
-  --version-name "0.9.116" \
+  --version-code 142 \
+  --version-name "0.9.118" \
   -o "$WORK/unsigned.apk" \
   "$WORK/res-compiled/res.zip"
 
@@ -143,6 +141,13 @@ trap - ERR
 # Xong build chưa phải xong toàn luồng: processing 6/6, không done
 # giữa luồng (UI/Debug/cài còn phía sau tự phát bước của mình).
 progress 6 6 "Build xong APK, chờ UI/Debug"
+# Agent hệ thống xong việc build: OFFLINE trong Danh sách AI
+# (presence lane, không đổi pha chính chờ UI/Debug). Lỗi build
+# đã emit stuck qua trap progress_fail.
+python3 "$ROOT/aegis_progress.py" presence --agent Code-Main \
+  --presence offline --title "Code-Main xong build APK 0.9.118" \
+  --detail "Chờ UI/Debug kiểm" --step 0 --total 0 --completed 0 \
+  >/dev/null || true
 echo
 echo "APK: $APK"
 ls -l "$APK"

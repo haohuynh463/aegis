@@ -1,9 +1,14 @@
 name: Android
 on:
   push:
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 permissions: {}
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   unit:
     permissions: { contents: read }
@@ -25,11 +30,21 @@ jobs:
           python3 test_debug_logic_0112.py
           python3 test_icon_bubble_offline.py
           python3 test_clean_snapshot_emulator.py
+          python3 test_playbook_generic.py
+          python3 test_ui_blocks_offline.py
+          python3 test_single_icon_attach_pending.py
+          python3 test_0_9_118_system_hidden_bubble.py
+          python3 test_agent_presence.py
+          bash scripts/fetch-adb-libs.sh
+          mkdir -p /tmp/aegis-sunsec
+          unzip -oq libs/adb/sun-security-android-1.1.aar classes.jar -d /tmp/aegis-sunsec
           mkdir -p /tmp/aegis-test
           javac -encoding UTF-8 -d /tmp/aegis-test app/src/main/java/vn/hao/phonecontrol/AegisLogic.java app/src/main/java/vn/hao/phonecontrol/AgentRegistry.java tests/AegisLogicTest.java tests/AgentRegistryTest.java tests/AgentRegistryLegacyPersistTest.java
           java -cp /tmp/aegis-test vn.hao.phonecontrol.AegisLogicTest
           java -cp /tmp/aegis-test vn.hao.phonecontrol.AgentRegistryTest
           java -cp /tmp/aegis-test vn.hao.phonecontrol.AgentRegistryLegacyPersistTest
+          javac -encoding UTF-8 -cp /tmp/aegis-sunsec/classes.jar -d /tmp/aegis-test app/src/main/java/vn/hao/phonecontrol/AdbCertificate.java tests/AdbCertificateTest.java
+          java -cp /tmp/aegis-test:/tmp/aegis-sunsec/classes.jar vn.hao.phonecontrol.AdbCertificateTest
   emulator:
     permissions: { contents: read }
     runs-on: ubuntu-latest
@@ -45,6 +60,12 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Fetch ADB embedded libs (SHA-256 pinned)
         run: bash scripts/fetch-adb-libs.sh
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: aegis-avd-api33-x86_64-google-apis-v1
       - name: Install Android SDK packages
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true

@@ -52,7 +52,9 @@ public final class HelperStatus {
         if (!probe.optBoolean("verified", false)) {
             return row(id, label, "unknown", "Chưa kiểm chứng",
                     "Không đọc được package: "
-                            + probe.optString("detail", "probe_failed"),
+                            + AegisLogic.friendlyErrorVi(
+                                    probe.optString("detail",
+                                            "probe_failed")),
                     false);
         }
         if (!probe.optBoolean("installed", true)) {
@@ -77,7 +79,7 @@ public final class HelperStatus {
             return row(id, label, "error", "Chưa đóng băng",
                     "AI đang tắt nhưng package chưa suspended"
                             + (stopped ? " (process stopped)" : "")
-                            + "; CleanOff sẽ tự bật Shizuku đóng băng "
+                            + "; CleanOff sẽ tự bật ADB nhúng đóng băng "
                             + "khi có Wi-Fi + Trợ năng", true);
         }
         return row(id, label, "waiting", "Chờ nhu cầu",
@@ -113,6 +115,8 @@ public final class HelperStatus {
         boolean connected = near.optBoolean("adbConnected");
         boolean shellReady = near.optBoolean("shellReady");
         String lastError = near.optString("lastError", "");
+        // Panel hiện câu thân thiện; mã thô giữ ở errorRaw/status.
+        String lastErrorVi = AegisLogic.friendlyErrorVi(lastError);
         boolean needAdb = helperActive
                 && p.getBoolean("helper_need_adb_shell", false);
         if (!paired) {
@@ -129,8 +133,9 @@ public final class HelperStatus {
             a.put(row("adb_shell", "ADB shell UID 2000", "error",
                     "Chưa bật được",
                     "Đã ghép nhưng chưa nối được qua Gỡ lỗi không dây"
-                            + (!lastError.isEmpty()
-                                    ? " · " + lastError : ""), true));
+                            + (!lastErrorVi.isEmpty()
+                                    ? " · " + lastErrorVi : ""), true)
+                    .put("errorRaw", lastError));
         } else if (!CleanOffState.freezeClean(app)) {
             JSONObject pre = near.optJSONObject(
                     "autoStartPrerequisites");
@@ -150,14 +155,16 @@ public final class HelperStatus {
                                     ? "; CleanOff/freeze sẽ tự nối qua "
                                             + "Gỡ lỗi không dây"
                                     : "; còn thiếu:" + missing)
-                            + (!lastError.isEmpty()
-                                    ? " · " + lastError : ""), true));
+                            + (!lastErrorVi.isEmpty()
+                                    ? " · " + lastErrorVi : ""), true)
+                    .put("errorRaw", lastError));
         } else {
             a.put(row("adb_shell", "ADB shell UID 2000", "off",
                     "Đã tắt",
                     "Đã ghép, chưa nối · helper đã đóng băng"
-                            + (!lastError.isEmpty()
-                                    ? " · " + lastError : ""), true));
+                            + (!lastErrorVi.isEmpty()
+                                    ? " · " + lastErrorVi : ""), true)
+                    .put("errorRaw", lastError));
         }
         a.put(row("adb_pair", "Ghép ADB (một lần)",
                 paired ? "waiting" : "error",
