@@ -109,7 +109,7 @@ public final class ShutdownReceipt {
                 .put("readable", readable).put("atMs", System.currentTimeMillis());
     }
 
-    private static JSONObject unknown(String id, String label, String source, Exception e) {
+    private static JSONObject unknown(String id, String label, String source, Throwable e) {
         try {
             return probe(id, label, "unknown",
                     "Không đọc được: " + e.getClass().getSimpleName(), source, false);
@@ -135,7 +135,7 @@ public final class ShutdownReceipt {
             try {
                 return probe(id, label, "not_installed", "Chưa cài", source, true);
             } catch (Exception ignored) { return new JSONObject(); }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return unknown(id, label, source, e);
         }
     }
@@ -185,13 +185,14 @@ public final class ShutdownReceipt {
                 case "tailscale_vpn": {
                     boolean vpn = PrivilegeManager.vpnActive(app);
                     SharedPreferences p = prefs(app);
-                    boolean aegisOn = p.getBoolean("bootstrap_turned_tailscale_on", false)
-                            && !p.getBoolean("bootstrap_prev_vpn", false);
+                    boolean aegisOn = CleanOffState.tailscaleOwned(app);
                     return probe(id, label, vpn ? "on" : "off",
                             (vpn ? "VPN đang nối" : "VPN không nối")
                                     + ", aegisTurnedOn=" + aegisOn,
                             "ConnectivityManager TRANSPORT_VPN", true)
-                            .put("aegisTurnedOn", aegisOn);
+                            .put("aegisTurnedOn", aegisOn)
+                            .put("prevVpn", CleanOffState.tailscalePrevVpn(app))
+                            .put("prevHas", CleanOffState.tailscalePrevHas(app));
                 }
                 case "adb_wifi": {
                     // P2 0.9.115: đọc lỗi/thiếu khóa = unknown/-1,
@@ -204,7 +205,7 @@ public final class ShutdownReceipt {
                                 app.getContentResolver(),
                                 Settings.Global
                                         .DEVELOPMENT_SETTINGS_ENABLED);
-                    } catch (Exception e) {
+                    } catch (Throwable e) {
                         readError += "dev:" + e.getClass()
                                 .getSimpleName() + ";";
                     }
@@ -212,7 +213,7 @@ public final class ShutdownReceipt {
                         adb = Settings.Global.getInt(
                                 app.getContentResolver(),
                                 Settings.Global.ADB_ENABLED);
-                    } catch (Exception e) {
+                    } catch (Throwable e) {
                         readError += "adb:" + e.getClass()
                                 .getSimpleName() + ";";
                     }
@@ -220,7 +221,7 @@ public final class ShutdownReceipt {
                         wifi = Settings.Global.getInt(
                                 app.getContentResolver(),
                                 "adb_wifi_enabled");
-                    } catch (Exception e) {
+                    } catch (Throwable e) {
                         readError += "adb_wifi:" + e.getClass()
                                 .getSimpleName() + ";";
                     }
@@ -326,7 +327,7 @@ public final class ShutdownReceipt {
                     return unknown(id, label, "unknown_item",
                             new IllegalArgumentException(id));
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return unknown(id, label, "probe:" + id, e);
         }
     }
@@ -456,7 +457,7 @@ public final class ShutdownReceipt {
         try {
             String stored = receipt.optString("hash", "");
             return !stored.isEmpty() && stored.equals(contentHash(receipt));
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return false;
         }
     }
@@ -521,7 +522,7 @@ public final class ShutdownReceipt {
                 current = receipt;
                 lastWriteError = "";
                 return true;
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 lastWriteError = e.getClass().getSimpleName() + ": " + e.getMessage();
                 AppState.audit(app, "SHUTDOWN_RECEIPT_WRITE_FAILED", lastWriteError);
                 return false;
@@ -592,7 +593,7 @@ public final class ShutdownReceipt {
                     "aegis-shutdown-receipt");
             t.setDaemon(true);
             t.start();
-        } catch (Exception e) {
+        } catch (Throwable e) {
             shutdownInProgress = false;
             lastWriteError = e.getClass().getSimpleName();
             AppState.audit(app, "SHUTDOWN_RECEIPT_BEGIN_FAILED", lastWriteError);
@@ -654,7 +655,7 @@ public final class ShutdownReceipt {
                             + receipt.optString("result")
                             + " errors=" + errors + " unknowns=" + unknowns
                             + " written=" + written);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             lastWriteError = e.getClass().getSimpleName();
             AppState.audit(app, "SHUTDOWN_RECEIPT_VERIFY_FAILED", lastWriteError);
             try {
@@ -730,7 +731,7 @@ public final class ShutdownReceipt {
                         lastHeartbeatWriteMs = now;
                     }
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 lastWriteError = e.getClass().getSimpleName();
             }
             try {
@@ -775,7 +776,7 @@ public final class ShutdownReceipt {
             android.content.pm.PackageInfo info = app.getPackageManager()
                     .getPackageInfo(app.getPackageName(), 0);
             return new long[]{info.getLongVersionCode(), info.lastUpdateTime};
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return new long[]{-1, 0};
         }
     }
@@ -914,7 +915,7 @@ public final class ShutdownReceipt {
                     "Lần tắt trước đã tắt sạch: biên nhận seq=" + seq
                             + ", hash khớp, đối chiếu lúc bật không có mục nào còn bật",
                     seq, null));
-        } catch (Exception e) {
+        } catch (Throwable e) {
             try {
                 return saveVerdict(app, verdict("unverified_read_failed",
                         "Chưa kiểm chứng được lần tắt trước: không đọc được biên nhận ("
@@ -1027,7 +1028,7 @@ public final class ShutdownReceipt {
                         .put("before", new JSONArray()).put("after", new JSONArray());
             }
             return out;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             try {
                 return new JSONObject().put("inProgress", shutdownInProgress)
                         .put("phase", "unknown").put("result", "unknown")
