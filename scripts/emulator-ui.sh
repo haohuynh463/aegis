@@ -32,6 +32,7 @@ adb_t shell pm grant "$PKG" android.permission.WRITE_SECURE_SETTINGS || true
 adb_t shell pm grant "$PKG" android.permission.RECORD_AUDIO || true
 adb_t shell am start -n "$PKG/.MainActivity" | tee "$OUT/am-start.log" || true
 sleep 3
+adb_t wait-for-device || true
 if ! adb_t shell pidof "$PKG"; then
   adb_t logcat -d > "$OUT/logcat.txt" 2>/dev/null || true
   adb_t shell dumpsys activity processes > "$OUT/processes.txt" 2>/dev/null || true
