@@ -436,7 +436,7 @@ def accept_main(cur_agent, cur_step, cur_completed, total, age_ms,
                           or new_completed > cur_completed)
 
 
-seq = [("Code-Android", "processing", 1, 0), ("UI-Panel", "processing", 2, 1),
+seq = [("Code-Main", "processing", 1, 0), ("UI-Emulator", "processing", 2, 1),
        ("Debug-Device", "processing", 3, 2), ("Debug-Device", "stuck", 3, 2)]
 accepted = [True] + [accept_main(seq[i-1][0], seq[i-1][2], seq[i-1][3], 4, 1000,
                                  seq[i][0], seq[i][1], seq[i][2], seq[i][3])
@@ -445,7 +445,7 @@ check("22 chuỗi emit video: cùng tổng, bước tăng qua agent + stuck đ�
       "nhận pha chính; heartbeat agent khác cùng bước chỉ vào registry",
       all(accepted)
       and not accept_main("Debug-Device", 3, 2, 4, 1000,
-                          "Code-Android", "processing", 3, 2)
+                          "Code-Main", "processing", 3, 2)
       and lead.index("noteAgentProgress(ctx, agentName")
           < lead.index('return "priority_rejected"'),
       "emit agent khác không tăng bước bị priority_rejected: thẻ đổi "
@@ -500,8 +500,8 @@ check("27 registry source: persist nguyên tử filesDir mỗi update, load "
       and "writeFileAtomic(" in sl(FB, "private static boolean persistAgents",
                                    "private static boolean persistProgressSeq")
       and "quarantineCorrupt(" in FB
-      and all(n in FB+(ROOT/'app/src/main/java/vn/hao/phonecontrol/AegisLogic.java').read_text() for n in ('"Lead"', '"Code-Android"', '"Code-Helper"',
-                                '"UI-Panel"', '"UI-Icon"', '"Debug-Logic"',
+      and all(n in FB+(ROOT/'app/src/main/java/vn/hao/phonecontrol/AegisLogic.java').read_text() for n in ('"Lead"', '"Code-Main"', '"Code-Sup"',
+                                '"UI-Emulator"', '"UI-Device"', '"Debug-Emulator"',
                                 '"Debug-Device"'))
       and (not uses_new_registry or "importLegacy" in FB),
       "nếu nối AgentRegistry v2 (aegis-agents-v2.txt) mà không "
