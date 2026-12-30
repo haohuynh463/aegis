@@ -32,7 +32,15 @@ adb_t shell pm grant "$PKG" android.permission.WRITE_SECURE_SETTINGS || true
 adb_t shell pm grant "$PKG" android.permission.RECORD_AUDIO || true
 adb_t shell am start -n "$PKG/.MainActivity" | tee "$OUT/am-start.log" || true
 sleep 3
-adb_t shell pidof "$PKG" || fail "process không sống sau mở MainActivity (xem logcat artifact)"
+if ! adb_t shell pidof "$PKG"; then
+  adb_t logcat -d > "$OUT/logcat.txt" 2>/dev/null || true
+  adb_t shell dumpsys activity processes > "$OUT/processes.txt" 2>/dev/null || true
+  adb_t shell am start -W -n "$PKG/.MainActivity" > "$OUT/am-start-w.log" 2>&1 || true
+  sleep 3
+  adb_t logcat -d >> "$OUT/logcat.txt" 2>/dev/null || true
+  grep -iE "fatal|exception|crash|phonecontrol" "$OUT/logcat.txt" | head -n 40 || true
+  adb_t shell pidof "$PKG" || fail "process không sống sau mở MainActivity (xem logcat artifact)"
+fi
 for i in 1 2 3 4 5; do
   adb_t exec-out screencap -p > "$OUT/01-main.png" || true
   [ -s "$OUT/01-main.png" ] && break
