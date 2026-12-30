@@ -544,6 +544,26 @@ check("33 checklist 14 dòng luôn hiện menu chính, đối soát probe thật
       and 'checklist-' in _main and 'problemRow' in _main
       and _boot.count('COMPONENTS.put(')==14)
 
+check("34 một icon duy nhất: orphan guard chống double attach, bubble "
+      "hẹp không che, checklist chữ không dính, watchdog stale 15s",
+      'orphan_root_still_attached_single_icon_guard' in _src('FloatingButton.java')
+      and 'removeViewImmediate(root)' in _src('FloatingButton.java')
+      and 'chưa có sự kiện mới' in _src('FloatingButton.java')
+      and 'dp(base,172)' in _src('FloatingButton.java')
+      and 'name.setPadding(0, 0, dp(8), 0)' in _main
+      and 'label = "Chờ nhu cầu"' in _main
+      and 'START_STEP_FAIL' in _src('LocalAgent.java'))
+
+check("35 offline relay: mất kết nối+giây stale+chờ đồng bộ, local vẫn "
+      "hiện, hàng đợi sync nối lại, chống replay seq, 4G chỉ khi cho phép",
+      'mất relay ' in _src('FloatingButton.java')
+      and 'relayStaleSec' in _src('AppState.java')
+      and 'progressPendingSync++' in _src('FloatingButton.java')
+      and 'progressPendingSync = 0' in _src('AppState.java')
+      and 'progressSeq <= seen.seq' in _src('FloatingButton.java')
+      and 'allow_mobile_data' in _src('RelayClient.java')
+      and 'chờ Wi-Fi (chưa cho phép dữ liệu di động)' in _src('RelayClient.java'))
+
 print(f"\n{'ALL' if not failed else 'SOME'} FAULT DEVICE 0.9.112: "
       f"{len(passed)} PASS, {len(failed)} FAIL (no device touched)")
 for f in failed:
