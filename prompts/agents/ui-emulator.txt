@@ -430,7 +430,7 @@ A. One floating icon:
 
 B. Panel:
 
-- Agent list shows only ONLINE, OFFLINE or STUCK.
+- No agent list in the panel; show only the agent operating the phone, its current/next step and the on-device activity log.
 - Activity log shows actual completed or in-progress actions.
 - Confirmation cards appear inside the panel.
 - No duplicate confirmation interfaces.

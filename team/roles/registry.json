@@ -25,6 +25,6 @@
   },
   "ui-emulator": {
     "prompt": "prompts/agents/ui-emulator.txt",
-    "sha256": "47d9a5db8b8dd9775d7ccc74b76f02fae9fe6601078178af934786d22567b71c"
+    "sha256": "975df94b782a58602adb92b4d0d3a695a0efd362421ef2b54f401ece4298894c"
   }
 }
