@@ -458,14 +458,17 @@ for cycle in (1,2):
                     str(_w//2),str(int(_h*0.8)),"300"],
                    timeout=30,check=False,capture_output=True)
     time.sleep(1)
-    st=wait_for(f"10-off-{cycle}-state",
-                lambda s: s.get("localAiEnabled") is False
-                and s.get("powerButtonLabel")=="Bật AI", 30)
-    xml=dump_xml(f"10-off-{cycle}")
-    if xml:
-        assert "checklist-" in xml or "Helper / tác vụ" in xml, "checklist mất sau tắt"
+    # Tắt AI dừng relay/server nên không poll status được; Trợ năng
+    # đã gỡ nên uiautomator dump lại dùng được để verify Bật AI.
+    xml=""
+    for _try in range(15):
+        xml=dump_xml(f"10-off-{cycle}")
+        if "Bật AI" in xml: break
+        time.sleep(2)
+    assert "Bật AI" in xml, f"cycle {cycle}: tắt xong không hiện Bật AI"
+    assert "checklist-" in xml or "Helper / tác vụ" in xml, "checklist mất sau tắt"
     if cycle==1:
-        tap_power("11-on-again","Bật AI");time.sleep(5);assert_alive()
+        tap_text("11-on-again","Bật AI");time.sleep(5);assert_alive()
         shot("11-on-again")
         st=wait_for("11-on-again",
                     lambda s: floating(s).get("visible") is True, 30)
