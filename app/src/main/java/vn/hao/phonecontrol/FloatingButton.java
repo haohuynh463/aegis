@@ -1250,6 +1250,1926 @@ public final class FloatingButton {
             journalPersistedCount++;
             journalPersistent = true;
             if (journalPersistedCount > JOURNAL_KEEP + 40) {
+                StringBuilder b = new StringBuilder();
+                int kept;
+                synchronized (eventHistory) {
+                    for (org.json.JSONObject x : eventHistory)
+                        b.append(x.toString()).append("\n");
+                    kept = eventHistory.size();
+                }
+                boolean ok = writeFileAtomic(
+                        new java.io.File(ctx.getFilesDir(),
+                                "aegis-journal.tmp"), f,
+                        b.toString().getBytes(
+                                java.nio.charset.StandardCharsets.UTF_8));
+                if (ok) {
+                    journalPersistedCount = kept;
+                    journalCompactionPending = false;
+                } else {
+                    // Dòng vừa ghi đã fsync trong file cũ nên dữ
+                    // liệu bền; chỉ compaction chưa xong.
+                    journalCompactionPending = true;
+                }
+            }
+            return true;
+        } catch (Exception ex) {
+            journalPersistent = false;
+            journalLoadError = "persist:" + ex.getClass().getSimpleName()
+                    + ":" + ex.getMessage();
+            return false;
+        }
+    }
+    private static void appendJournal(Context ctx, org.json.JSONObject e) {
+        synchronized (eventHistory) {
+            eventHistory.addLast(e);
+            while (eventHistory.size() > JOURNAL_KEEP)
+                eventHistory.removeFirst();
+        }
+        persistJournalEntry(ctx, e);
+    }
+    /** Trùng khóa với dòng cuối CÙNG LÀN (smallOp/main): A-B-A qua
+     *  làn kia vẫn dedupe, kể cả sau restart (khóa đã khôi phục). */
+    private static boolean journalDuplicate(String key, boolean small) {
+        if (key.equals(small ? lastSmallOpKey : lastMainJournalKey))
+            return true;
+        synchronized (eventHistory) {
+            java.util.Iterator<org.json.JSONObject> it =
+                    eventHistory.descendingIterator();
+            while (it.hasNext()) {
+                org.json.JSONObject e = it.next();
+                if (e.optBoolean("smallOp") != small) continue;
+                return key.equals(journalEntryKey(e));
+            }
+        }
+        return false;
+    }
+    private static boolean journalDuplicate(String key) {
+        return journalDuplicate(key, false)
+                || journalDuplicate(key, true);
+    }
+    /** Cập nhật registry từ progress thật. Nhiệm vụ mới (agent mới/vừa tắt
+     *  rồi hoạt động lại) reset startedAt; đổi title không reset; heartbeat giữ startedAt,
+     *  chỉ cập nhật lastSeen/bước/%/lỗi. */
+    static synchronized void noteAgentProgress(Context ctx, String agent,
+            String state, String title, String detail, int step,
+            int total, int completed, String error) {
+        noteAgentProgress(ctx, agent, state, title, detail, "", "",
+                step, total, completed, 0, 0, error);
+    }
+    static synchronized void noteAgentProgress(Context ctx, String agent,
+            String state, String title, String detail, String doneDetail,
+            String nextDetail, int step, int total, int completed,
+            int subCurrent, int subTotal, String error) {
+        if (!AppState.relayConnected && AppState.sessionActive)
+            AppState.progressPendingSync++;
+        if (agent == null || agent.trim().isEmpty()) return;
+        ensureJournalLoaded(ctx);
+        // Bước con của CHÍNH event này truyền vào registry, không
+        // lấy executionSub toàn cục của pha chính. Cập nhật ngay
+        // thẻ agent khi panel/tab agents đang mở (realtime), bền
+        // qua cài đè bằng serialize ghi nguyên tử.
+        boolean changed = agentsRegistry.update(agent, state, title,
+                detail, doneDetail, nextDetail, step, total, completed,
+                subCurrent, subTotal, error,
+                System.currentTimeMillis());
+        if (!changed) return;
+        persistAgents(ctx);
+        if (expanded && "agents".equals(panelPage))
+            main.post(() -> renderAgentCards());
+    }
+    private static boolean persistAgents(Context ctx) {
+        if (ctx == null) return false;
+        boolean ok = writeFileAtomic(
+                new java.io.File(ctx.getFilesDir(),
+                        AgentRegistry.PERSIST_FILE + ".tmp"),
+                new java.io.File(ctx.getFilesDir(),
+                        AgentRegistry.PERSIST_FILE),
+                agentsRegistry.serialize().getBytes(
+                        java.nio.charset.StandardCharsets.UTF_8));
+        if (!ok) journalPersistent = false;
+        return ok;
+    }
+    /** Seq chống replay bền qua restart process. */
+    private static boolean persistProgressSeq(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            org.json.JSONObject entries = new org.json.JSONObject();
+            synchronized (progressSeqSeen) {
+                pruneProgressSeqLocked(System.currentTimeMillis());
+                for (java.util.Map.Entry<String, ProgressSeqEntry> en
+                        : progressSeqSeen.entrySet())
+                    entries.put(en.getKey(), new org.json.JSONObject()
+                            .put("seq", en.getValue().seq)
+                            .put("lastSeenMs", en.getValue().lastSeenMs));
+            }
+            org.json.JSONObject obj = new org.json.JSONObject()
+                    .put("_v", 2).put("entries", entries);
+            boolean ok = writeFileAtomic(
+                    new java.io.File(ctx.getFilesDir(),
+                            "aegis-progress-seq.tmp"),
+                    progressSeqFile(ctx), obj.toString().getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8));
+            if (!ok) journalPersistent = false;
+            return ok;
+        } catch (Exception e) {
+            journalPersistent = false;
+            return false;
+        }
+    }
+    /** Status agents: thứ tự canonical Lead + 6 subagent (+ hàng
+     *  phụ), đủ trường hoạt động/tắt/nhiệm vụ/đang làm/bước/%/
+     *  giây pha-tổng/lỗi từ AgentRegistry.snapshotCanonical. */
+    static org.json.JSONArray agentsJson(long now) throws Exception {
+        ensureJournalLoaded(appContext);
+        agentsRegistry.setPhoneOpOwner(
+                phoneOpActive ? smallOpAgent : "");
+        org.json.JSONArray out = new org.json.JSONArray();
+        for (AgentRegistry.Row r : agentsRegistry.snapshotCanonical(now)) {
+            out.put(new org.json.JSONObject()
+                .put("agent", r.agent).put("active", r.active)
+                .put("hasData", r.hasData)
+                .put("state", r.state).put("stateVi", r.stateVi)
+                .put("title", r.title).put("detail", r.detail)
+                .put("doneDetail", r.doneDetail)
+                .put("nextDetail", r.nextDetail)
+                .put("stepCurrent", r.stepCurrent)
+                .put("stepTotal", r.stepTotal)
+                .put("completedSteps", r.completedSteps)
+                .put("subCurrent", r.subCurrent)
+                .put("subTotal", r.subTotal)
+                .put("percent", r.percent)
+                .put("phoneOperating", r.phoneOpOwner && r.active)
+                .put("sortGroup", r.sortGroup)
+                .put("error", r.error)
+                .put("startedAtMs", r.startedAtMs)
+                .put("detailSinceMs", r.phaseStartedAtMs)
+                .put("phaseSeconds", r.phaseSeconds)
+                .put("lastSeenMs", r.lastSeenMs)
+                .put("activeSeconds", r.activeSeconds)
+                .put("lastSeenAgeMs", r.lastSeenAgeMs));
+        }
+        return out;
+    }
+    /** Sự kiện thật duy nhất đổi icon/hộp thoại. stepCurrent là bước đang làm,
+     *  completedSteps là bước đã kiểm chứng; % chỉ từ completedSteps. */
+    /** Trả token phoneOp của chính event này (0 nếu lane thật khác đã giữ
+     *  cờ, event chỉ cập nhật nhãn). Caller helper_on không lane thật
+     *  (relay nối lại/gắn lại icon) phoneOpFinished(token) đúng chủ. */
+    public static synchronized long event(Context ctx, String s, String title,
+            String detail, String waitFor, int stepCurrent, int stepTotal,
+            int completed, String error, long timeoutMs) {
+        // Processing/pha bất kỳ sau done/idle đều tự khôi phục
+        // root VISIBLE/reattach, không chờ ensureVisible từ nơi
+        // khác (đường event thường trước đây không gọi).
+        restoreIconVisibility(ctx);
+        ensureJournalLoaded(ctx);
+        long timeout = timeoutMs > 0 ? timeoutMs : defaultTimeout(s);
+        // Helper/thao tác máy chèn vào pha Lead đang chạy: KHÔNG đổi
+        // state chính/bước/% (bản cũ helper_on ghi đè 4/4 75% thành
+        // 0/0 -1% rồi kẹt). Chỉ smallOp + token phoneOp nội bộ, icon
+        // chính duy nhất đổi glyph, bubble giữ bước/%/giây pha Lead.
+        if (isPhoneOpState(s) && systemPhaseActive
+                && !isPhoneOpState(systemPhaseState)) {
+            // Đổi sub/done/next vẫn là đổi bước: reset giây pha,
+            // smallOp bên dưới hiện bubble ngay.
+            if (pendingProgressDetailChanged) {
+                pendingProgressDetailChanged = false;
+                stateSinceMs = System.currentTimeMillis();
+                phaseResetMs = stateSinceMs;
+            }
+            String agent = ("helper_on".equals(s) || "helper_off".equals(s))
+                    ? "Helper" : "Aegis";
+            return smallOp(ctx, title, detail, true,
+                    Math.min(timeout, 180000L), agent, error);
+        }
+        long token = 0;
+        if (isPhoneOpState(s)) token = notePhoneOp(title,
+                ("helper_on".equals(s) || "helper_off".equals(s))
+                        ? Math.min(timeout, 30000L) : timeout, false);
+        else phoneOpFinishedEvent();
+        setStateInternal(ctx, s, title, detail, waitFor, stepCurrent, stepTotal,
+                completed, error, timeout);
+        return token;
+    }
+    public static synchronized void eventPreserveStep(Context ctx, String s,
+            String title, String detail, String waitFor, String error, long timeoutMs) {
+        event(ctx, s, title, detail, waitFor, executionStepCurrent,
+                executionStepTotal, completedSteps, error, timeoutMs);
+    }
+    /** Lane thao tác máy thật bắt đầu: trả token sở hữu duy nhất.
+     *  Deadline tự ẩn chỉ gỡ đúng token này, không gỡ lane khác. */
+    public static synchronized long phoneOpBegin(String label, long timeoutMs) {
+        // Lane thao tác máy thật bắt đầu: icon phải hiện ngay
+        // (trừ ngân hàng/AFK/tắt/chụp), không thao tác ngầm.
+        restoreIconVisibility(null);
+        boolean wasActive = !phoneOpOwners.isEmpty();
+        long token = ++phoneOpNextToken;
+        if (token == 0) token = ++phoneOpNextToken;
+        long timeout = timeoutMs > 0 ? timeoutMs : 180000L;
+        phoneOpOwners.put(token, new PhoneOpOwner(
+                label == null ? "" : label,
+                System.currentTimeMillis() + timeout));
+        schedulePhoneOpDeadline(token, timeout);
+        recomputePhoneOp();
+        // Lane đầu tiên lúc done/idle: bubble đã auto-hide cũng
+        // hiện lại ngắn 3,5 giây khi panel đóng, không thao tác
+        // ngầm chỉ với glyph. Lane lồng nhau không hồi sinh bubble.
+        if (AegisLogic.phoneOpBeginShowsBubble(wasActive, expanded,
+                iconDragging, hiddenForCommand))
+            main.post(() -> showDetailBubbleBriefly(BUBBLE_SHOW_MS));
+        return token;
+    }
+    /** Chỉ gỡ đúng chủ token này; còn chủ khác thì cờ vẫn bật. Token 0/
+     *  đã hết deadline/đã gỡ là no-op, không xóa lane khác đang chạy. */
+    public static synchronized void phoneOpFinished(long token) {
+        if (token <= 0) return;
+        if (phoneOpOwners.remove(token) == null) return;
+        if (token == eventPhoneOpToken) eventPhoneOpToken = 0;
+        if (token == smallOpPhoneOpToken) smallOpPhoneOpToken = 0;
+        // Không gỡ đăng ký remote ở đây: deadline hết trước khi remote
+        // xong thì remoteEnd(token) vẫn phải trừ đúng bộ đếm của nó.
+        recomputePhoneOp();
+    }
+    /** Auto-idle/terminal/non-phone chỉ clear token của event trạng thái,
+     *  không đụng token lane thật (NearRoot/Bootstrap/remote) đang chạy. */
+    public static synchronized void phoneOpFinishedEvent() {
+        phoneOpFinished(eventPhoneOpToken);
+    }
+    private static synchronized void phoneOpRefresh(long token, String label,
+            long timeoutMs) {
+        PhoneOpOwner owner = phoneOpOwners.get(token);
+        if (owner == null) return;
+        if (label != null && !label.isEmpty()) owner.label = label;
+        long timeout = timeoutMs > 0 ? timeoutMs : 180000L;
+        owner.deadlineMs = System.currentTimeMillis() + timeout;
+        // Đưa chủ vừa refresh về cuối để nhãn hiện là việc mới nhất.
+        phoneOpOwners.remove(token);
+        phoneOpOwners.put(token, owner);
+        schedulePhoneOpDeadline(token, timeout);
+        recomputePhoneOp();
+    }
+    private static void schedulePhoneOpDeadline(long token, long delayMs) {
+        main.postDelayed(() -> {
+            synchronized (FloatingButton.class) {
+                PhoneOpOwner owner = phoneOpOwners.get(token);
+                if (owner == null) return;
+                long remain = owner.deadlineMs - System.currentTimeMillis();
+                if (remain > 0) { schedulePhoneOpDeadline(token, remain + 50); return; }
+                phoneOpFinished(token);
+            }
+        }, Math.max(1, delayMs) + 50);
+    }
+    private static synchronized void recomputePhoneOp() {
+        phoneOpGeneration++;
+        phoneOpOwnerCount = phoneOpOwners.size();
+        boolean wasActive = phoneOpActive;
+        String prevLabel = phoneOpLabel;
+        phoneOpActive = !phoneOpOwners.isEmpty();
+        long deadline = 0; String label = "";
+        for (PhoneOpOwner owner : phoneOpOwners.values()) {
+            deadline = Math.max(deadline, owner.deadlineMs);
+            if (!owner.label.isEmpty()) label = owner.label;
+        }
+        phoneOpDeadlineMs = phoneOpActive ? deadline : 0;
+        phoneOpLabel = phoneOpActive ? label : "";
+        long nowMs = System.currentTimeMillis();
+        if (phoneOpActive && !wasActive) phoneOpSinceMs = nowMs;
+        if (!phoneOpActive) {
+            phoneOpSinceMs = 0;
+            phoneOpLabelAtMs = 0;
+        } else if (!phoneOpLabel.isEmpty()
+                && !phoneOpLabel.equals(prevLabel)) {
+            phoneOpLabelAtMs = nowMs;
+        }
+        main.post(() -> {
+            refreshSingleIcon();
+            updateDetailBubble();
+            if (expanded && "agents".equals(panelPage))
+                renderAgentCards();
+            // AI thao tác máy lúc panel mở: panel tự co gọn, AI tiếp
+            // tục, icon vẫn hiện; xong thao tác khôi phục kích thước.
+            if (expanded && appContext != null && phoneOpActive
+                    && !panelCompact) {
+                panelAutoCompact = true;
+                setPanelCompact(appContext, true);
+            } else if (expanded && appContext != null && !phoneOpActive
+                    && panelAutoCompact) {
+                panelAutoCompact = false;
+                main.postDelayed(() -> {
+                    if (expanded && !phoneOpActive && panelCompact)
+                        setPanelCompact(appContext, false);
+                }, 1200);
+            }
+            if (isAnimatedState(state) || phoneOpActive) {
+                main.removeCallbacks(heartbeat);
+                main.postDelayed(heartbeat, 50);
+            }
+        });
+    }
+    private static boolean hasExplicitPhoneOpOwner() {
+        for (Long token : phoneOpOwners.keySet())
+            if (token != eventPhoneOpToken && token != smallOpPhoneOpToken)
+                return true;
+        return false;
+    }
+    /** Event/smallOp là thông báo hiển thị, không phải lane thật: đã có
+     *  chủ lane thật thì không tạo token trùng (chỉ cập nhật nhãn của chủ
+     *  mới nhất, trả 0); chưa có lane thật mới giữ token hiển thị riêng
+     *  với deadline của chính nó. */
+    private static synchronized long notePhoneOp(String label, long timeoutMs,
+            boolean small) {
+        long display = small ? smallOpPhoneOpToken : eventPhoneOpToken;
+        if (display > 0 && phoneOpOwners.containsKey(display)) {
+            phoneOpRefresh(display, label, timeoutMs);
+            return display;
+        }
+        if (hasExplicitPhoneOpOwner()) {
+            if (label != null && !label.isEmpty()
+                    && !phoneOpOwners.isEmpty()) {
+                PhoneOpOwner latest = null;
+                for (PhoneOpOwner owner : phoneOpOwners.values()) latest = owner;
+                if (latest != null) { latest.label = label; recomputePhoneOp(); }
+            }
+            return 0;
+        }
+        long token = phoneOpBegin(label, timeoutMs);
+        if (small) smallOpPhoneOpToken = token; else eventPhoneOpToken = token;
+        return token;
+    }
+    /** Thao tác máy chèn vào việc chính non-phone (pha Lead hoặc pha
+     *  animated nội bộ): icon chính duy nhất hiện glyph thao tác máy
+     *  + vòng % tổng quát Lead, bubble hiện cả hai. Không icon phụ. */
+    private static boolean phoneOpInterleaved() {
+        boolean mainNonPhone = systemPhaseActive
+                ? !isPhoneOpState(systemPhaseState)
+                : isAnimatedState(state) && !isPhoneOpState(state);
+        return phoneOpActive && mainNonPhone
+                && System.currentTimeMillis() < phoneOpDeadlineMs;
+    }
+    public static synchronized long eventIfIdle(Context ctx, String s, String title,
+            String detail, String waitFor) {
+        ensureVisible(ctx);
+        if ("idle".equals(state) || "done".equals(state) || "cancelled".equals(state)
+                || ("retrying".equals(state) && executionStepTotal == 0)) {
+            return event(ctx, s, title, detail, waitFor, 0, 0, 0, "", 0);
+        } else {
+            // Hào chốt 29/12/2026: tiến độ tự bắt sự kiện thật, không phụ
+            // thuộc Lead gửi tay. Đang có pha chính thì sự kiện thật vẫn
+            // vào hộp thoại/nhật ký dạng thao tác nhỏ, không mất, không
+            // cướp pha/% của việc chính.
+            return smallOp(ctx, title, detail, isPhoneOpState(s),
+                    isPhoneOpState(s) ? defaultTimeout(s) : 0,
+                    ("helper_on".equals(s) || "helper_off".equals(s))
+                            ? "Helper" : "Aegis", "");
+        }
+    }
+    private static long defaultTimeout(String s) {
+        if ("waiting_lead".equals(s) || "lead_creating".equals(s)
+                || "transferring_playbook".equals(s)) return WAITING_LEAD_TIMEOUT_MS;
+        if ("needs_confirmation".equals(s) || "idle".equals(s)
+                || "done".equals(s) || "cancelled".equals(s) || "stuck".equals(s)) return 0;
+        if ("processing".equals(s)) return PROCESSING_TIMEOUT_MS;
+        if ("helper_on".equals(s) || "helper_off".equals(s)) return 30000L;
+        return 180000L;
+    }
+    public static void progress(Context ctx, String s, String msg) {
+        int cur = executionStepCurrent, total = executionStepTotal, done = completedSteps;
+        if (msg != null) {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("(?i)(?:bước|step)\\s*(\\d+)\\s*/\\s*(\\d+)").matcher(msg);
+            if (m.find()) { cur = Integer.parseInt(m.group(1)); total = Integer.parseInt(m.group(2)); done = Math.max(0, cur - 1); }
+        }
+        if ("done".equals(s) && total > 0) { cur = total; done = total; }
+        event(ctx, s, msg == null ? labelFor(s) : msg, "", waitForFor(s), cur, total, done,
+                "stuck".equals(s) ? msg : "", 0);
+    }
+    private static String waitForFor(String s) {
+        if ("waiting_lead".equals(s)) return "Chờ Lead nhận việc";
+        if ("lead_creating".equals(s)) return "Chờ Lead nghĩ/soạn playbook";
+        if ("transferring_playbook".equals(s)) return "Chờ playbook xuống máy";
+        if ("waiting_app".equals(s)) return "Chờ app/màn hình đổi";
+        if ("needs_confirmation".equals(s)) return "Chờ bạn xác nhận";
+        if ("capturing_lead".equals(s)) return "Chờ gửi màn hình cho Lead";
+        return "";
+    }
+    public static void setAnimationStyle(int style) {
+        animationStyle = Math.max(1, Math.min(3, style));
+        main.post(() -> {
+            if (orbView != null) orbView.invalidate();
+            if (statusOrb != null) statusOrb.invalidate();
+        });
+    }
+    public static int animationStyle() { return animationStyle; }
+    /** Đồng bộ mọi thao tác Lead từ xa lên icon nổi/hộp thoại. Nếu việc
+     *  trong máy phát sự kiện chi tiết hơn trong lúc remote chạy, remoteEnd
+     *  không được ghi đè bằng done/mặc định giữa chừng. */
+    /** Ghi thao tác nhỏ vào hộp thoại/nhật ký mà không đổi pha icon. */
+    public static synchronized long smallOp(Context ctx, String label, String detail) {
+        return smallOp(ctx, label, detail, false, 0);
+    }
+    public static synchronized long smallOp(Context ctx, String label, String detail,
+            boolean phoneOp, long timeoutMs) {
+        return smallOp(ctx, label, detail, phoneOp, timeoutMs, "Aegis", "");
+    }
+    /** smallOp với agent thao tác thật + lỗi thật: journal/bubble ghi
+     *  đúng agent (Lead/Helper/Aegis), không gán agent pha chính. */
+    public static synchronized long smallOp(Context ctx, String label, String detail,
+            boolean phoneOp, long timeoutMs, String agent, String error) {
+        restoreIconVisibility(ctx);
+        ensureJournalLoaded(ctx);
+        String labelNorm = label == null ? "" : label;
+        String detailNorm = detail == null ? "" : detail;
+        String agentNorm = agent == null || agent.isEmpty()
+                ? "Aegis" : agent;
+        String errorNorm = error == null ? "" : error;
+        // Khóa smallOp không gồm sub/step/done/next pha chính:
+        // pha chính tiến bước con không làm smallOp cũ hiện lại.
+        String key = AegisLogic.smallOpKey(labelNorm, detailNorm,
+                agentNorm, errorNorm);
+        // smallOp trùng hệt lần trước (heartbeat/retry/A-B-A qua
+        // main event): chỉ giữ token phoneOp sống, KHÔNG hiện lại
+        // bubble, không journal/audit lặp, không refresh stale pha
+        // chính (lastProgressMs/systemPhaseProgressMs giữ nguyên).
+        if (key.equals(lastSmallOpKey)) {
+            return phoneOp ? notePhoneOp(labelNorm, timeoutMs, true) : 0;
+        }
+        lastSmallOpKey = key;
+        long token = phoneOp ? notePhoneOp(labelNorm, timeoutMs, true) : 0;
+        smallOpLabel = labelNorm;
+        smallOpDetail = detailNorm;
+        smallOpAgent = agentNorm;
+        smallOpError = errorNorm;
+        smallOpAtMs = System.currentTimeMillis();
+        // smallOp là thao tác nhỏ, không phải heartbeat pha chính:
+        // không refresh lastProgressMs của pha Lead đang chạy.
+        try {
+            org.json.JSONObject e = new org.json.JSONObject()
+                .put("seq", ++eventSeq).put("state", state)
+                .put("titleVi", smallOpLabel).put("detailVi", smallOpDetail)
+                .put("waitForVi", waitForLabel)
+                .put("stepCurrent", executionStepCurrent)
+                .put("stepTotal", executionStepTotal)
+                .put("completedSteps", completedSteps)
+                .put("percent", AegisLogic.progressPercent(completedSteps,
+                        executionStepTotal, executionSubCurrent,
+                        executionSubTotal))
+                .put("subCurrent", executionSubCurrent)
+                .put("subTotal", executionSubTotal)
+                .put("doneDetailVi", systemPhaseDoneDetail)
+                .put("nextDetailVi", systemPhaseNextDetail)
+                .put("agentVi", smallOpAgent)
+                .put("errorVi", smallOpError)
+                .put("atMs", smallOpAtMs).put("smallOp", true)
+                .put("dedupeKey", key);
+            // Dedupe theo làn smallOp ở trên đã chặn trùng; journal
+            // dòng cuối trùng (restart process) vẫn không thêm dòng.
+            if (!journalDuplicate(key, true)) {
+                appendJournal(ctx, e);
+            } else {
+                eventSeq--; // không tiêu seq cho dòng trùng bị bỏ
+            }
+        } catch (Exception ignored) {}
+        main.post(() -> {
+            refreshSingleIcon();
+            updateStatusCard(Math.max(0, System.currentTimeMillis() - phaseResetMs));
+            if (!expanded) showDetailBubbleBriefly(); else updateDetailBubble();
+            if (isAnimatedState(state) || phoneOpActive) {
+                main.removeCallbacks(heartbeat);
+                main.postDelayed(heartbeat, 50);
+            }
+        });
+        if (ctx != null) AppState.audit(ctx, "SMALL_OP", smallOpLabel);
+        return token;
+    }
+    /** Trả token sở hữu của chính remote này; caller giữ token và đưa
+     *  lại cho remoteEnd, kể cả khi nhiều remote chạy đồng thời. */
+    /** Agent đang thao tác máy qua remote: agent của pha hệ thống
+     *  đang chạy (Debug/UI-Emulator/...), rỗng mới là Lead. Không ghi
+     *  cứng Lead khi subagent đang làm (evidence 0.9.112). */
+    private static String remoteAgent() {
+        return systemPhaseActive && !systemPhaseAgent.isEmpty()
+                ? systemPhaseAgent : "Lead";
+    }
+    public static synchronized long remoteBegin(Context ctx, String label, long timeoutMs) {
+        ensureVisible(ctx);
+        if (activeRemoteOps == 0) {
+            // Epoch mới: xóa provenance/kết quả gộp của epoch trước,
+            // không để failure/cancelled cũ rò sang lượt remote sau.
+            remoteEpochDisplaySeqs.clear();
+            remoteEpochCancelled = false;
+            remoteEpochFailureLabel = "";
+        }
+        activeRemoteOps++;
+        // Thao tác thật trên điện thoại: token sở hữu riêng của remote,
+        // event/smallOp bên dưới không tạo token trùng.
+        long token = phoneOpBegin(
+                label == null ? remoteAgent() + " đang thao tác" : label,
+                timeoutMs > 0 ? timeoutMs : 180000);
+        remotePhoneOpTokens.put(token, -1L);
+        if (systemPhaseActive) {
+            // Đang có pha hệ thống lớn: thao tác nhỏ chỉ hiện ở hộp thoại/
+            // nhật ký, icon giữ nguyên pha/% của việc chính, không nhảy.
+            smallOp(ctx, label == null ? remoteAgent() + " đang thao tác" : label,
+                    "Thao tác trên điện thoại", true,
+                    timeoutMs > 0 ? timeoutMs : 180000, remoteAgent(), "");
+            // Hiển thị chính là pha hệ thống, không phải của remote:
+            // không ghi seq này vào epoch provenance.
+            remotePhoneOpTokens.put(token, stateEventSeq);
+            return token;
+        }
+        boolean capture = label != null && (label.contains("chụp") || label.contains("đọc màn hình"));
+        String target = capture ? "capturing_lead" : "executing";
+        if (isWaitingOrTerminalGuardState(state) && !target.equals(state)) {
+            remoteSavedState = state; remoteSavedLabel = stateLabel;
+            remoteSavedDetail = detailLabel; remoteSavedWaitFor = waitForLabel;
+        }
+        eventPreserveStep(ctx, target, label == null ? labelFor(target) : label,
+                capture ? "Đọc/chụp màn hình thật để gửi Lead" : remoteAgent() + " đang thao tác qua Aegis",
+                capture ? "Chờ gửi màn hình cho Lead" : "", "",
+                timeoutMs > 0 ? timeoutMs : 180000);
+        remoteEpochDisplaySeqs.add(stateEventSeq);
+        remotePhoneOpTokens.put(token, stateEventSeq);
+        return token;
+    }
+    private static boolean isWaitingOrTerminalGuardState(String s) {
+        return "waiting_lead".equals(s) || "lead_creating".equals(s)
+            || "transferring_playbook".equals(s) || "needs_confirmation".equals(s)
+            || "stuck".equals(s);
+    }
+    public static synchronized void remoteProgress(Context ctx, String label) {
+        lastProgressMs = System.currentTimeMillis();
+        if (activeRemoteOps > 0 && !remotePhoneOpTokens.isEmpty()) {
+            long latest = 0;
+            for (Long t : remotePhoneOpTokens.keySet()) latest = t;
+            phoneOpRefresh(latest, phoneOpLabel, 180000);
+        }
+        parseExecutionStep(label);
+        if (isAnimatedState(state) && label != null && !label.isEmpty()) {
+            detailLabel = label;
+            main.post(() -> updateStatusCard(System.currentTimeMillis() - stateSinceMs));
+        }
+    }
+    public static synchronized void remoteEnd(Context ctx, boolean ok,
+            boolean cancelled, String label, long token) {
+        // Chỉ gỡ đúng token của remote vừa xong, bất kể thứ tự kết thúc;
+        // token lạ/đã kết thúc là no-op, không trừ bộ đếm của remote khác.
+        Long ownedSeq = remotePhoneOpTokens.remove(token);
+        if (ownedSeq == null) return;
+        activeRemoteOps = Math.max(0, activeRemoteOps - 1);
+        phoneOpFinished(token);
+        // Kết quả gộp cả epoch đồng thời: một remote fail/cancel không
+        // bị remote xong sau (hoặc xong trước) nuốt mất.
+        if (cancelled) remoteEpochCancelled = true;
+        else if (!ok && remoteEpochFailureLabel.isEmpty())
+            remoteEpochFailureLabel = label == null
+                    ? "Thao tác từ xa bị kẹt" : label;
+        if (activeRemoteOps > 0) return;
+        // Remote cuối của epoch: chốt kết quả/provenance rồi xóa epoch
+        // ở mọi đường ra, không rò sang epoch sau.
+        boolean epochCancelled = remoteEpochCancelled;
+        String epochFailure = remoteEpochFailureLabel;
+        boolean epochOk = epochFailure.isEmpty() && !epochCancelled;
+        boolean remoteOwnsDisplay = remoteEpochDisplaySeqs.contains(stateEventSeq)
+                && ("executing".equals(state) || "capturing_lead".equals(state)
+                        || "waiting_app".equals(state) || "verifying".equals(state));
+        remoteEpochDisplaySeqs.clear();
+        remoteEpochCancelled = false;
+        remoteEpochFailureLabel = "";
+        if (systemPhaseActive) {
+            // Xong một thao tác nhỏ không phải xong cả quy trình: chỉ ghi
+            // nhật ký/hộp thoại, tuyệt đối không phát done/xanh lá.
+            if (epochOk) smallOp(ctx, smallOpLabel.isEmpty() ? remoteAgent() + " đã thao tác" : smallOpLabel,
+                    "",
+                    false, 0, remoteAgent(), "");
+            else if (!epochCancelled) smallOp(ctx, "Thao tác nhỏ bị kẹt",
+                    epochFailure.isEmpty() ? smallOpLabel : epochFailure,
+                    false, 0, remoteAgent(), epochFailure);
+            return;
+        }
+        // Hiển thị hiện tại không do epoch remote này tạo (event nội bộ
+        // chi tiết hơn, waiting_lead/stuck/terminal thật...): giữ nguyên,
+        // chỉ bỏ saved state cũ. Ngược lại event của remote đồng thời
+        // (seq trong epoch, kể cả kết thúc ngược thứ tự) không chặn
+        // terminal: khép idle/stuck/cancelled theo kết quả gộp thật.
+        if (!remoteOwnsDisplay) { remoteSavedState = ""; return; }
+        if (!remoteSavedState.isEmpty()) {
+            String prev = remoteSavedState, prevLabel = remoteSavedLabel;
+            String prevDetail = remoteSavedDetail, prevWait = remoteSavedWaitFor;
+            remoteSavedState = "";
+            if (epochCancelled) eventPreserveStep(ctx, "cancelled", "Đã hủy yêu cầu", "", "", "", 0);
+            else {
+                eventPreserveStep(ctx, prev, prevLabel, prevDetail, prevWait, "", 0);
+                // Restore saved state không nuốt failure của epoch:
+                // vẫn hiện smallOp kẹt trong hộp thoại/nhật ký.
+                if (!epochFailure.isEmpty())
+                    smallOp(ctx, "Thao tác nhỏ bị kẹt", epochFailure,
+                            false, 0, remoteAgent(), epochFailure);
+            }
+            return;
+        }
+        if (epochCancelled) eventPreserveStep(ctx, "cancelled",
+                "Đã hủy yêu cầu", "", "", "", 0);
+        else if (epochOk) {
+            // Không có pha hệ thống cha thì đây cũng chỉ là một thao tác
+            // nhỏ của Lead: ghi nhật ký rồi về Sẵn sàng, không xanh lá
+            // "đã thao tác xong" sau từng lệnh (Hào chỉ lỗi 29/12/2026).
+            smallOp(ctx, smallOpLabel.isEmpty() ? remoteAgent() + " đã thao tác" : smallOpLabel,
+                    "",
+                    false, 0, remoteAgent(), "");
+            event(ctx, "idle", "Sẵn sàng", "", "", 0, 0, 0, "", 0);
+        }
+        else eventPreserveStep(ctx, "stuck", epochFailure,
+                "Dừng an toàn, mở khung xem lỗi", "", epochFailure, 0);
+    }
+    private static void parseExecutionStep(String label) {
+        if (label == null) return;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?i)(?:bước|step)\\s*(\\d+)\\s*/\\s*(\\d+)")
+                .matcher(label);
+        if (m.find()) {
+            executionStepCurrent = Integer.parseInt(m.group(1));
+            executionStepTotal = Math.max(0, Integer.parseInt(m.group(2)));
+        }
+    }
+    public static void leadProgress(Context ctx, String s, String title, String detail,
+            String waitFor, int stepCurrent, int stepTotal, int completed,
+            String error, long timeoutMs) {
+        leadProgress(ctx, s, title, detail, waitFor, stepCurrent, stepTotal,
+                completed, error, timeoutMs, "");
+    }
+    // synchronized toàn bộ: event() + add seq vào epoch + đổi pha hệ
+    // thống là một khối nguyên tử với remoteBegin/remoteEnd (cùng khóa
+    // FloatingButton.class). Không khóa thì remoteEnd chen giữa event
+    // và add seq, executing kẹt không ai khép terminal.
+    public static synchronized void leadProgress(Context ctx, String s, String title, String detail,
+            String waitFor, int stepCurrent, int stepTotal, int completed,
+            String error, long timeoutMs, String agentVi) {
+        leadProgress(ctx, s, title, detail, "", "", waitFor, stepCurrent,
+                stepTotal, completed, 0, 0, error, timeoutMs, agentVi);
+    }
+    public static synchronized void leadProgress(Context ctx, String s, String title,
+            String detail, String doneDetail, String nextDetail,
+            String waitFor, int stepCurrent, int stepTotal, int completed,
+            int subCurrent, int subTotal,
+            String error, long timeoutMs, String agentVi) {
+        leadProgressChecked(ctx, s, title, detail, doneDetail,
+                nextDetail, waitFor, stepCurrent, stepTotal, completed,
+                subCurrent, subTotal, error, timeoutMs, agentVi, "", 0);
+    }
+    /** Ghi seq đã NHẬN + bền qua restart. Chỉ gọi khi progress
+     *  được nhận/heartbeat trùng: priority-rejected không ăn seq,
+     *  retry cùng seq sau khi pha chính hết vẫn nhận được. */
+    private static void recordProgressSeq(Context ctx, String seqKey,
+            long progressSeq) {
+        if (seqKey == null || seqKey.isEmpty() || progressSeq <= 0)
+            return;
+        long now = System.currentTimeMillis();
+        synchronized (progressSeqSeen) {
+            pruneProgressSeqLocked(now);
+            ProgressSeqEntry seen = progressSeqSeen.get(seqKey);
+            if (seen != null && progressSeq <= seen.seq) return;
+            if (seen == null) evictProgressSeqLocked();
+            // Remove+put đưa session vừa thấy xuống cuối (LRU):
+            // session đang sống không bị evict trước session chết.
+            progressSeqSeen.remove(seqKey);
+            progressSeqSeen.put(seqKey,
+                    new ProgressSeqEntry(progressSeq, now));
+        }
+        persistProgressSeq(ctx);
+    }
+    /** Progress từ relay/HTTP: validator + seq chống replay.
+     *  Trả null nếu nhận, chuỗi lỗi nếu từ chối (không đổi pha,
+     *  không ghi registry, không refresh stale). Seq theo
+     *  agent|session: payload cũ phát lại (seq <= đã thấy) bị chặn;
+     *  session mới (process phát mới) bắt đầu seq riêng. */
+    public static synchronized String leadProgressChecked(Context ctx,
+            String s, String title, String detail, String doneDetail,
+            String nextDetail, String waitFor, int stepCurrent,
+            int stepTotal, int completed, int subCurrent, int subTotal,
+            String error, long timeoutMs, String agentVi,
+            String progressSession, long progressSeq) {
+        java.util.Set<String> allowed = new java.util.HashSet<>(java.util.Arrays.asList(
+            "processing","capturing_lead","waiting_lead","lead_creating",
+            "transferring_playbook","executing","waiting_app","verifying",
+            "retrying","needs_confirmation","helper_on","helper_off",
+            "done","stuck","cancelled","idle"));
+        if (!allowed.contains(s)) return "unknown_state";
+        // Validator điện thoại đầy đủ như canonical: agent/timeout/
+        // step bounds/detail/next/title/error, không chỉ bước.
+        String invalid = AegisLogic.progressValidationError(s,
+                stepCurrent, stepTotal, completed, subCurrent, subTotal,
+                agentVi, title, detail, doneDetail, nextDetail, error,
+                timeoutMs);
+        if (invalid != null) return "validation:" + invalid;
+        if (progressSeq < 0) return "validation:negative_seq";
+        if (progressSession != null && progressSession.length() > 128)
+            return "validation:session_too_long";
+        // Seq mà không session (hoặc session mà seq=0) là payload
+        // không chống replay được: từ chối thay vì nhận không khóa.
+        // Đường nội bộ không seq/session (cả hai rỗng) vẫn qua.
+        boolean hasSession = progressSession != null
+                && !progressSession.trim().isEmpty();
+        if (progressSeq > 0 && !hasSession)
+            return "validation:missing_progress_session";
+        if (hasSession && progressSeq == 0)
+            return "validation:missing_progress_seq";
+        // Load seq bền TRƯỚC khi kiểm replay: restart process rồi
+        // phát lại payload cũ vẫn bị chặn.
+        ensureJournalLoaded(ctx);
+        String agentForSeq = agentVi != null && !agentVi.trim().isEmpty()
+                ? agentVi.trim()
+                : inferPhaseAgent(title == null ? "" : title, s);
+        String seqKey = "";
+        if (progressSession != null && !progressSession.isEmpty()
+                && progressSeq > 0) {
+            seqKey = agentForSeq + "|" + progressSession;
+            ProgressSeqEntry seen;
+            synchronized (progressSeqSeen) {
+                // Hết TTL = ngoài cửa sổ replay: dọn trước khi
+                // kiểm, session quay lại sau TTL bắt đầu cửa sổ
+                // mới. Đầy store không còn từ chối session mới
+                // (recordProgressSeq evict LRU khi ghi thật).
+                pruneProgressSeqLocked(System.currentTimeMillis());
+                seen = progressSeqSeen.get(seqKey);
+            }
+            if (seen != null && progressSeq <= seen.seq)
+                return "progress_replay_seq";
+            // Chưa ghi seq ở đây: priority-rejected bên dưới không
+            // được ăn seq (retry cùng seq phải còn nhận được).
+        }
+        ensureVisible(ctx);
+        String agentName = agentVi != null && !agentVi.trim().isEmpty()
+                ? agentVi.trim()
+                : inferPhaseAgent(title == null ? "" : title, s);
+        String titleNorm = title == null || title.isEmpty()
+                ? labelFor(s) : title;
+        // Đổi sub/done/next là đổi bước thật (reset giây pha + hiện
+        // bubble), kể cả state/title/bước chính không đổi.
+        int oldSubCurrent = executionSubCurrent;
+        int oldSubTotal = executionSubTotal;
+        String oldDoneDetail = systemPhaseDoneDetail;
+        String oldNextDetail = systemPhaseNextDetail;
+        String waitNorm = waitFor == null ? waitForFor(s) : waitFor;
+        boolean detailChanged = AegisLogic.progressDetailChanged(
+                oldSubCurrent, oldSubTotal, oldDoneDetail, oldNextDetail,
+                Math.max(0, subCurrent), Math.max(0, subTotal),
+                doneDetail, nextDetail, waitForLabel, waitNorm);
+        // Registry Danh sách AI luôn cập nhật dữ kiện thật, kể cả khi
+        // progress này không được đè pha chính icon/bubble.
+        executionSubCurrent = Math.max(0, subCurrent);
+        executionSubTotal = Math.max(0, subTotal);
+        systemPhaseDoneDetail = doneDetail == null ? "" : doneDetail;
+        systemPhaseNextDetail = nextDetail == null ? "" : nextDetail;
+        noteAgentProgress(ctx, agentName, s, titleNorm,
+                detail == null ? "" : detail,
+                systemPhaseDoneDetail, systemPhaseNextDetail,
+                Math.max(0, stepCurrent),
+                Math.max(0, stepTotal), Math.max(0, completed),
+                Math.max(0, subCurrent), Math.max(0, subTotal),
+                error == null ? "" : error);
+        // Heartbeat trùng hệt (kể cả sub/done/next): chỉ giữ sống,
+        // không journal lặp, không hiện lại bubble, không reset giây.
+        if (!detailChanged && systemPhaseActive && s.equals(systemPhaseState)
+                && agentName.equals(systemPhaseAgent)
+                && titleNorm.equals(systemPhaseTitle)
+                && Math.max(0, stepCurrent) == executionStepCurrent
+                && Math.max(0, stepTotal) == executionStepTotal
+                && Math.max(0, completed) == completedSteps
+                && (detail == null ? "" : detail).equals(detailLabel)
+                && waitNorm.equals(waitForLabel)
+                && (error == null ? "" : error).equals(errorLabel)) {
+            lastProgressMs = System.currentTimeMillis();
+            systemPhaseProgressMs = lastProgressMs;
+            recordProgressSeq(ctx, seqKey, progressSeq);
+            return null;
+        }
+        // Ưu tiên pha: Build/install bước thấp không đè pha
+        // Code/UI/Debug/Lead đang tươi chưa xong (lỗi máy thật:
+        // install Build 1/2 0% đè Debug 4/4 75%).
+        long phaseAgeMs = System.currentTimeMillis()
+                - (systemPhaseProgressMs > 0 ? systemPhaseProgressMs
+                        : lastProgressMs);
+        if (!AegisLogic.acceptMainPhase(systemPhaseActive, systemPhaseAgent,
+                systemPhaseState, executionStepCurrent, completedSteps,
+                executionStepTotal, phaseAgeMs, agentName, s,
+                Math.max(0, stepCurrent), Math.max(0, completed),
+                Math.max(0, stepTotal))) {
+            // Progress bị từ chối không ghi đè sub/done/next của pha
+            // chính (registry đã ghi riêng) và KHÔNG refresh stale:
+            // pha chính vẫn già đi thật để hết 180s vai khác nhận.
+            executionSubCurrent = oldSubCurrent;
+            executionSubTotal = oldSubTotal;
+            systemPhaseDoneDetail = oldDoneDetail;
+            systemPhaseNextDetail = oldNextDetail;
+            // Không recordProgressSeq: seq chưa bị ăn.
+            return "priority_rejected";
+        }
+        systemPhaseProgressMs = System.currentTimeMillis();
+        pendingProgressDetailChanged = detailChanged;
+        if (("done".equals(s) || "idle".equals(s)) && activeRemoteOps > 0) {
+            // Không terminal khi remote còn chạy thật: pha Lead kết thúc
+            // nhưng thao tác máy vẫn chạy, icon chính hiện thao tác máy
+            // (một icon), remoteEnd mới khép về Sẵn sàng.
+            // Giữ agent qua event() để journal ghi đúng agent phát
+            // (agentVi(executing)=agentName), clear pha sau event.
+            systemPhaseActive = true; systemPhaseState = "executing";
+            systemPhaseTitle = ""; systemPhaseAgent = agentName;
+            event(ctx, "executing",
+                    phoneOpLabel.isEmpty()
+                            ? agentName + " đang thao tác" : phoneOpLabel,
+                    "Pha Lead đã xong, thao tác trên điện thoại vẫn đang chạy",
+                    "", stepCurrent, stepTotal, completed, "", 180000);
+            systemPhaseActive = false; systemPhaseState = "";
+            systemPhaseTitle = ""; systemPhaseAgent = "";
+            // Executing này do remote còn chạy tạo ra: remote cuối
+            // kết thúc được khép terminal, không kẹt executing.
+            remoteEpochDisplaySeqs.add(stateEventSeq);
+            recordProgressSeq(ctx, seqKey, progressSeq);
+            return null;
+        }
+        boolean terminalProgress = "done".equals(s) || "idle".equals(s)
+                || "cancelled".equals(s) || "stuck".equals(s);
+        // Kể cả terminal: giữ pha/agent qua event() để journal +
+        // bubble ghi đúng agent phát (agentVi(s)=agentName), clear
+        // ngay sau event, không giữ agent cũ trên icon.
+        systemPhaseActive = true; systemPhaseState = s;
+        systemPhaseTitle = title == null || title.isEmpty()
+                ? labelFor(s) : title;
+        systemPhaseAgent = agentName;
+        event(ctx, s, title == null || title.isEmpty() ? labelFor(s) : title,
+            detail == null ? "" : detail, waitFor == null ? waitForFor(s) : waitFor,
+            Math.max(0, stepCurrent), Math.max(0, stepTotal),
+            Math.max(0, completed), error == null ? "" : error,
+            timeoutMs > 0 ? timeoutMs : 180000);
+        if (terminalProgress) {
+            systemPhaseActive = false; systemPhaseState = "";
+            systemPhaseTitle = ""; systemPhaseAgent = "";
+        }
+        recordProgressSeq(ctx, seqKey, progressSeq);
+        return null;
+    }
+    public static void simulateForTest(Context ctx, String s, long timeoutMs) {
+        int cur = "executing".equals(s) || "waiting_app".equals(s) || "verifying".equals(s) ? 2 : 0;
+        int total = cur > 0 ? 4 : 0;
+        int done = cur > 0 ? 1 : 0;
+        event(ctx, s, labelFor(s), "Mô phỏng kiểm tra giao diện", waitForFor(s),
+                cur, total, done, "stuck".equals(s) ? "Lỗi mô phỏng" : "", timeoutMs);
+    }
+    public static void reattachForTest(Context ctx) {
+        main.post(() -> {
+            lastEnsureAction = "reattach_requested";
+            detach();
+            attach(ctx.getApplicationContext());
+            long token = event(ctx, "helper_on", "Đang khôi phục icon nổi", "Gắn lại lớp phủ Aegis", "", 0, 0, 0, "", 0);
+            // Gắn lại icon không phải lane thao tác máy thật: chỉ gỡ token
+            // helper_on này, lane thật khác đang chạy vẫn giữ cờ.
+            phoneOpFinished(token);
+        });
+    }
+    public static void expandForTest(Context ctx) {
+        main.post(() -> {
+            if (root == null) attach(ctx.getApplicationContext());
+            if (root != null && panel != null) {
+                Context base = root != null ? root.getContext() : ctx.getApplicationContext();
+                WindowManager wm = (WindowManager) base.getSystemService(Context.WINDOW_SERVICE);
+                if (wm != null) expand(base, wm, root);
+            }
+        });
+    }
+    public static void showPanelPageForTest(Context ctx, String page) {
+        expandForTest(ctx);
+        main.postDelayed(() -> showPanelPage(ctx.getApplicationContext(), page), 250);
+    }
+    public static void collapseForTest(Context ctx) {
+        main.post(() -> collapse(ctx.getApplicationContext()));
+    }
+
+    /** Ẩn trước lệnh cần màn hình để không dính vào ảnh/cây giao diện. */
+    public static synchronized void hideForCommand() {
+        if (root == null) return;
+        captureHideDepth++;
+        hideForCommandCount++;
+        if (captureHideDepth > 1) return; // gộp capture chồng nhau, không nhấp nháy
+        hiddenForCommand = true;
+        hiddenSinceMs = System.currentTimeMillis();
+                // Tự hiện lại sau 5 giây kể cả khi showAfterCommand không bao giờ
+        // được gọi (relay đứt/process lệnh chết giữa screenshot).
+        main.postDelayed(() -> ensureVisible(appContext), 5100);
+        main.post(() -> {
+            if (root != null) root.setVisibility(View.GONE);
+            if (bubbleRoot != null) bubbleRoot.setVisibility(View.GONE);
+        });
+        try { Thread.sleep(120); } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+    public static synchronized void showAfterCommand() {
+        if (captureHideDepth > 0) captureHideDepth--;
+        if (captureHideDepth > 0) return;
+        hiddenForCommand = false;
+        hiddenSinceMs = 0;
+        main.post(() -> {
+            if (root != null && LocalAgent.enabled && !BankMode.isActive(appContext)
+                    && !AppState.idleActive
+                    && root.getVisibility() != View.VISIBLE) {
+                root.setVisibility(View.VISIBLE); root.setAlpha(1f);
+            }
+            updateDetailBubble();
+            refreshSingleIcon();
+        });
+    }
+
+    private static int dp(Context c, int v) {
+        return (int) (v * c.getResources().getDisplayMetrics().density);
+    }
+    private static GradientDrawable circleBg(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(color);
+        g.setStroke(3, Color.argb(160, 255, 255, 255));
+        return g;
+    }
+    private static GradientDrawable cardBg(Context c) {
+        GradientDrawable g = new GradientDrawable();
+        // Minimal Ring: nền than gần đen, viền tóc mảnh, bo lớn.
+        g.setColor(Color.rgb(13, 19, 32));
+        g.setCornerRadius(dp(c, 28));
+        g.setStroke(Math.max(1, dp(c, 1)), Color.argb(90, 148, 197, 255));
+        return g;
+    }
+    private static void setState(Context ctx, String s, String msg) {
+        progress(ctx, s, msg);
+    }
+    private static synchronized void setStateInternal(Context ctx, String s, String msg, long timeoutMs) {
+        setStateInternal(ctx, s, msg, "", waitForFor(s), executionStepCurrent,
+                executionStepTotal, completedSteps, "stuck".equals(s) ? msg : "", timeoutMs);
+    }
+    private static synchronized void setStateInternal(Context ctx, String s, String msg,
+            String detail, String waitFor, int stepCurrent, int stepTotal,
+            int completed, String error, long timeoutMs) {
+        // Không xanh lá/mặc định giữa chừng: còn pending/active request thật
+        // thì done/idle bị hạ thành executing/waiting đúng pha đang chạy.
+        boolean activeWork = false;
+        try { activeWork = ctx != null && PlaybookEngine.hasCancellableRequest(ctx); }
+        catch (Exception ignored) {}
+        // Remote còn chạy thì không done/idle, kể cả sự kiện nội bộ phát.
+        boolean remoteForcedExecuting = false;
+        if (activeRemoteOps > 0 && ("done".equals(s) || "idle".equals(s))) {
+            remoteForcedExecuting = true;
+            s = "executing";
+            msg = phoneOpLabel.isEmpty() ? "Lead đang thao tác" : phoneOpLabel;
+            detail = "Thao tác trên điện thoại vẫn đang chạy"; waitFor = "";
+        }
+        // Ack Lead muộn không ghi đè pha thực thi/kiểm chứng đang chạy thật.
+        if ("lead_creating".equals(s) && executionStepTotal > 0
+                && completedSteps < executionStepTotal
+                && ("executing".equals(state) || "waiting_app".equals(state)
+                    || "verifying".equals(state))) return;
+        if (activeWork && "done".equals(s)) {
+            s = "executing"; msg = "Một bước đã xong, việc vẫn đang chạy";
+            detail = "Chưa kiểm chứng toàn bộ yêu cầu"; waitFor = "";
+        } else if (activeWork && "idle".equals(s)) {
+            s = isWaitingOrTerminalGuardState(state) ? state : "executing";
+            msg = stateLabel; detail = detailLabel; waitFor = waitForLabel;
+        }
+        // Agent ghi journal chụp trước khi clear pha terminal:
+        // stuck/done của Debug-Device ghi Debug-Device, không rơi
+        // về Aegis vì systemPhaseAgent vừa bị xóa.
+        boolean terminalForAgent = "done".equals(s) || "idle".equals(s)
+                || "cancelled".equals(s) || "stuck".equals(s);
+        String journalAgent = terminalForAgent && systemPhaseActive
+                && !systemPhaseAgent.isEmpty() ? systemPhaseAgent
+                : agentVi(s);
+        if ("idle".equals(s)) {
+            systemPhaseActive = false; systemPhaseState = ""; systemPhaseTitle = "";
+            systemPhaseAgent = "";
+            // Auto-idle trực tiếp: chỉ clear token event, lane thật khác
+            // (remote/NearRoot) đang chạy vẫn giữ cờ đúng chủ.
+            phoneOpFinishedEvent();
+            msg = "Sẵn sàng"; detail = ""; waitFor = ""; error = "";
+            stepCurrent = 0; stepTotal = 0; completed = 0; timeoutMs = 0;
+        }
+        if ("done".equals(s) || "cancelled".equals(s) || "stuck".equals(s)) {
+            // Terminal trực tiếp (không qua leadProgress): pha hệ thống
+            // phải clear ngay, không giữ agent/title cũ trên icon/journal
+            // tới auto-idle; phoneOp chỉ clear token event đúng chủ.
+            systemPhaseActive = false; systemPhaseState = ""; systemPhaseTitle = "";
+            systemPhaseAgent = "";
+            phoneOpFinishedEvent();
+        }
+        if ("done".equals(s) || "cancelled".equals(s)) { waitFor = ""; error = ""; }
+        // Terminal/idle trùng hệt lần main trước: không hiện lại
+        // bubble, không journal/seq/auto-idle lặp (retry/replay).
+        int effStep = Math.max(0, stepCurrent);
+        int effTotal = Math.max(0, stepTotal);
+        int effCompleted = Math.max(0, Math.min(completed,
+                effTotal > 0 ? effTotal : completed));
+        if ("done".equals(s) && effTotal > 0) {
+            effStep = effTotal; effCompleted = effTotal;
+        }
+        String mainKey = AegisLogic.journalKey(s,
+                msg == null || msg.isEmpty() ? labelFor(s) : msg,
+                detail == null ? "" : detail, effStep, effTotal,
+                effCompleted, journalAgent, error == null ? "" : error,
+                executionSubCurrent, executionSubTotal,
+                systemPhaseDoneDetail, systemPhaseNextDetail,
+                waitFor == null ? "" : waitFor);
+        boolean terminalState = "done".equals(s) || "idle".equals(s)
+                || "cancelled".equals(s) || "stuck".equals(s);
+        if (terminalState && s.equals(state)
+                && mainKey.equals(lastMainJournalKey)) {
+            pendingProgressDetailChanged = false;
+            return;
+        }
+        long gen = ++stateGeneration;
+        long now = System.currentTimeMillis();
+        // Snapshot pha + ghi journal/seq NGAY khi sự kiện tới:
+        // hàng đợi dưới đây chỉ giữ việc LÊN icon/bubble đủ lâu
+        // để đọc, tuyệt đối không nuốt/trì hoãn sự kiện thật.
+        QueuedPhase item = new QueuedPhase();
+        item.ctx = ctx;
+        item.state = s;
+        item.msg = msg == null || msg.isEmpty() ? labelFor(s) : msg;
+        item.detail = detail == null ? "" : detail;
+        item.waitFor = waitFor == null ? "" : waitFor;
+        item.error = error == null ? "" : error;
+        item.journalAgent = journalAgent;
+        item.step = effStep;
+        item.total = effTotal;
+        item.completed = effCompleted;
+        item.subCurrent = executionSubCurrent;
+        item.subTotal = executionSubTotal;
+        item.doneDetail = systemPhaseDoneDetail;
+        item.nextDetail = systemPhaseNextDetail;
+        item.timeoutMs = timeoutMs;
+        item.gen = gen;
+        item.enqueuedAtMs = now;
+        // Bước con cùng state: title/detail/step/completed/sub
+        // đổi so với pha ĐANG hiện cũng là detailChanged để giữ
+        // đủ 1,5s đọc (không chỉ sub/done/next từ leadProgress).
+        item.detailChanged = pendingProgressDetailChanged
+                || (s.equals(state) && (!item.msg.equals(stateLabel)
+                        || !item.detail.equals(detailLabel)
+                        || item.step != executionStepCurrent
+                        || item.completed != completedSteps
+                        || item.subCurrent != displayedSubCurrent
+                        || item.subTotal != displayedSubTotal
+                        || !item.doneDetail.equals(displayedDoneDetail)
+                        || !item.nextDetail.equals(displayedNextDetail)));
+        pendingProgressDetailChanged = false;
+        eventSeq++;
+        stateEventSeq = eventSeq;
+        if (remoteForcedExecuting) remoteEpochDisplaySeqs.add(stateEventSeq);
+        try {
+            org.json.JSONObject e = new org.json.JSONObject()
+                .put("seq", eventSeq).put("state", item.state)
+                .put("titleVi", item.msg)
+                .put("detailVi", item.detail).put("waitForVi", item.waitFor)
+                .put("stepCurrent", item.step).put("stepTotal", item.total)
+                .put("completedSteps", item.completed)
+                .put("percent", AegisLogic.progressPercent(item.completed,
+                        item.total, item.subCurrent, item.subTotal))
+                .put("subCurrent", item.subCurrent)
+                .put("subTotal", item.subTotal)
+                .put("doneDetailVi", item.doneDetail)
+                .put("nextDetailVi", item.nextDetail)
+                .put("agentVi", journalAgent)
+                .put("errorVi", item.error).put("atMs", now);
+            // Dedupe theo làn main: heartbeat A, smallOp B chen
+            // giữa, heartbeat A lại (A-B-A) không thêm dòng A nữa;
+            // journalDuplicate dòng cuối chặn trùng sau restart.
+            try { e.put("dedupeKey", mainKey); }
+            catch (Exception ignored) {}
+            if (!mainKey.equals(lastMainJournalKey)
+                    && !journalDuplicate(mainKey, false)) {
+                appendJournal(ctx, e);
+            }
+            lastMainJournalKey = mainKey;
+        } catch (Exception ignored) {}
+        if (ctx != null) AppState.audit(ctx, "FLOATING_STATE",
+                s + " " + item.msg);
+        // Quyết định hiển thị: stuck/confirmation/phone-op thật
+        // chen ngay (xóa hàng đợi hiển thị cũ hơn, journal của
+        // chúng đã ghi đủ, không hiện lại sau pha ưu tiên gây
+        // sai trạng thái hiện tại); pha thường giữ pha đang hiện
+        // tối thiểu 1,5s, done 4,5s, FIFO nhưng có trần lag
+        // ~4,5s/depth>=3: gộp pha trung gian non-terminal,
+        // done/cancelled nhảy backlog stale sau giữ pha hiện tại.
+        if (AegisLogic.phasePreemptsHold(s)) {
+            clearPhaseQueueLocked();
+            applyPhaseLocked(item);
+            return;
+        }
+        if (!phaseQueue.isEmpty()) {
+            QueuedPhase tail = phaseQueue.peekLast();
+            if (tail != null && AegisLogic.phaseCoalescesWithTail(
+                    tail.state, s)) {
+                item.detailChanged = item.detailChanged
+                        || tail.detailChanged;
+                phaseQueue.pollLast();
+            }
+            String[] queuedStates = new String[phaseQueue.size()];
+            int qi = 0;
+            for (QueuedPhase q : phaseQueue) queuedStates[qi++] = q.state;
+            long projectedLagMs = AegisLogic.phaseQueueProjectedLagMs(
+                    state, displayPhaseSinceMs, now, queuedStates, s);
+            QueuedPhase oldest = phaseQueue.peekFirst();
+            long oldestAtMs = oldest == null ? 0 : oldest.enqueuedAtMs;
+            phaseQueue.addLast(item);
+            if (AegisLogic.phaseJumpsBacklog(s)
+                    || AegisLogic.phaseQueueCompactionNeeded(
+                            phaseQueue.size(), projectedLagMs,
+                            oldestAtMs, now))
+                compactPhaseQueueLocked(s);
+            refreshPhaseQueueDepthLocked();
+            revertDisplayedDetailLocked();
+            // Timer hẹn ở cuối giữ pha hiện tại vẫn đúng cho đầu
+            // hàng đợi mới (done nhảy backlog); mất timer thì hẹn lại.
+            if (phaseQueueTimer == null && !phaseQueue.isEmpty())
+                schedulePhaseQueueLocked(AegisLogic.phaseQueueDelayMs(
+                        state, displayPhaseSinceMs,
+                        System.currentTimeMillis(),
+                        phaseQueue.peekFirst().state,
+                        phaseQueue.peekFirst().detailChanged));
+            return;
+        }
+        long delayMs = AegisLogic.phaseQueueDelayMs(state,
+                displayPhaseSinceMs, now, s, item.detailChanged);
+        if (delayMs <= 0) {
+            applyPhaseLocked(item);
+            return;
+        }
+        phaseQueue.addLast(item);
+        refreshPhaseQueueDepthLocked();
+        revertDisplayedDetailLocked();
+        schedulePhaseQueueLocked(delayMs);
+    }
+    /** Pha còn xếp hàng: trả sub/done/next global về snapshot
+     *  pha đang hiện để bubble/meta không rò pha chưa lên icon. */
+    private static void revertDisplayedDetailLocked() {
+        executionSubCurrent = displayedSubCurrent;
+        executionSubTotal = displayedSubTotal;
+        systemPhaseDoneDetail = displayedDoneDetail;
+        systemPhaseNextDetail = displayedNextDetail;
+    }
+    private static void refreshPhaseQueueDepthLocked() {
+        phaseQueueDepth = phaseQueue.size();
+        QueuedPhase head = phaseQueue.peekFirst();
+        phaseQueueOldestEnqueuedAtMs =
+                head == null ? 0 : head.enqueuedAtMs;
+    }
+    /** Gộp hiển thị theo mask AegisLogic: bỏ pha trung gian
+     *  non-terminal stale khỏi hàng đợi (journal đã ghi đủ). */
+    private static void compactPhaseQueueLocked(String incomingState) {
+        if (phaseQueue.size() <= 1) return;
+        String[] states = new String[phaseQueue.size()];
+        int i = 0;
+        for (QueuedPhase q : phaseQueue) states[i++] = q.state;
+        boolean[] keep = AegisLogic.phaseQueueKeepMask(
+                states, incomingState);
+        int idx = 0;
+        java.util.Iterator<QueuedPhase> it = phaseQueue.iterator();
+        while (it.hasNext()) {
+            it.next();
+            if (!keep[idx++]) {
+                it.remove();
+                phaseQueueCoalescedCount++;
+            }
+        }
+        refreshPhaseQueueDepthLocked();
+    }
+    private static void clearPhaseQueueLocked() {
+        phaseQueue.clear();
+        refreshPhaseQueueDepthLocked();
+        phaseQueueGeneration++;
+        if (phaseQueueTimer != null) {
+            main.removeCallbacks(phaseQueueTimer);
+            phaseQueueTimer = null;
+        }
+    }
+    private static void schedulePhaseQueueLocked(long delayMs) {
+        if (phaseQueueTimer != null)
+            main.removeCallbacks(phaseQueueTimer);
+        final long gen = ++phaseQueueGeneration;
+        phaseQueueTimer = () -> {
+            synchronized (FloatingButton.class) {
+                if (gen != phaseQueueGeneration) return;
+                phaseQueueTimer = null;
+                // Trần lag lúc áp: đầu hàng đợi non-terminal chờ
+                // quá 4,5 giây mà còn pha mới hơn thì bỏ qua, áp
+                // pha mới hơn thay vì hiện trạng thái stale.
+                long nowMs = System.currentTimeMillis();
+                while (phaseQueue.size() > 1) {
+                    QueuedPhase head = phaseQueue.peekFirst();
+                    if (head == null
+                            || !AegisLogic.phaseQueueHeadStale(
+                                    head.state, head.enqueuedAtMs,
+                                    nowMs, phaseQueue.size()))
+                        break;
+                    phaseQueue.pollFirst();
+                    phaseQueueCoalescedCount++;
+                }
+                QueuedPhase head = phaseQueue.pollFirst();
+                refreshPhaseQueueDepthLocked();
+                if (head != null) applyPhaseLocked(head);
+            }
+        };
+        main.postDelayed(phaseQueueTimer, Math.max(0L, delayMs));
+    }
+    /** Áp một pha lên icon/bubble (caller giữ khóa class). Mọi
+     *  lần áp, kể cả idle/processing sau done, đều tự khôi phục
+     *  root VISIBLE/reattach trừ ngân hàng/AFK/tắt/chụp. */
+    private static void applyPhaseLocked(QueuedPhase item) {
+        Context ctx = item.ctx;
+        final String stateName = item.state;
+        long now = System.currentTimeMillis();
+        restoreIconVisibility(ctx);
+        if (isAnimatedState(stateName) && !"helper_on".equals(stateName)
+                && !"helper_off".equals(stateName)
+                && requestStartedMs == 0) requestStartedMs = now;
+        if ("idle".equals(stateName)) requestStartedMs = 0;
+        boolean sameState = stateName.equals(state)
+                && isAnimatedState(stateName);
+        // Đổi title/bước/sub/done/next = pha mới: reset giây pha
+        // (stateSince/phaseReset) + hiện bubble, giữ giây tổng.
+        boolean phaseChanged = !sameState || item.detailChanged
+                || !item.msg.equals(stateLabel)
+                || !item.detail.equals(detailLabel)
+                || !item.waitFor.equals(waitForLabel)
+                || !item.error.equals(errorLabel)
+                || item.step != executionStepCurrent
+                || item.total != executionStepTotal
+                || item.completed != completedSteps;
+        // Đồng hồ giữ pha reset khi đổi pha/bước con thật (pha
+        // vừa lên phải đủ 1,5s đọc); heartbeat trùng hệt
+        // (phaseChanged=false) không kéo dài giữ.
+        if (!stateName.equals(state) || phaseChanged)
+            displayPhaseSinceMs = now;
+        // Terminal lên icon: xóa smallOp cũ không mới hơn pha này
+        // để bubble done/stuck/cancelled không bị che. Giữ
+        // lastSmallOpKey (dedupe) + token lane phone-op nguyên vẹn;
+        // smallOp mới hơn pha terminal vẫn hiện như thao tác mới.
+        if (AegisLogic.smallOpClearsOnTerminal(stateName,
+                smallOpAtMs, now)) {
+            smallOpLabel = "";
+            smallOpDetail = "";
+            smallOpAgent = "Aegis";
+            smallOpError = "";
+            smallOpAtMs = 0;
+            smallOpClearedOnTerminalCount++;
+        }
+        state = stateName;
+        stateLabel = item.msg;
+        detailLabel = item.detail;
+        waitForLabel = item.waitFor;
+        errorLabel = item.error;
+        executionStepCurrent = item.step;
+        executionStepTotal = item.total;
+        completedSteps = item.completed;
+        executionSubCurrent = item.subCurrent;
+        executionSubTotal = item.subTotal;
+        systemPhaseDoneDetail = item.doneDetail;
+        systemPhaseNextDetail = item.nextDetail;
+        displayedSubCurrent = item.subCurrent;
+        displayedSubTotal = item.subTotal;
+        displayedDoneDetail = item.doneDetail;
+        displayedNextDetail = item.nextDetail;
+        if (phaseChanged) { stateSinceMs = now; phaseResetMs = now; }
+        lastProgressMs = now;
+        stateTimeoutMs = item.timeoutMs;
+        heartbeatTick = 0;
+        main.removeCallbacks(heartbeat);
+        final long gen = item.gen;
+        main.post(() -> {
+            if (circle != null) {
+                circle.setBackground(null);
+                circle.animate().cancel();
+                circle.setScaleX(1f); circle.setScaleY(1f);
+            }
+            if (!sameState) animationPhase = 0.18f;
+            if (orbView != null) orbView.invalidate();
+            if (statusOrb != null) statusOrb.invalidate();
+            refreshSingleIcon();
+            updateStatusCard(0);
+            if ("idle".equals(stateName)) hideDetailBubbleNow();
+            else if ("needs_confirmation".equals(stateName)) {
+                hideDetailBubbleNow();
+                if (ctx != null) expandForTest(ctx);
+            } else if (phaseChanged || !isAnimatedState(stateName)) {
+                // Chỉ hiện bubble khi đổi pha/bước thật hoặc terminal;
+                // heartbeat trùng không hiện lại, bubble tự ẩn 3,5s
+                // (done giữ bubble 4,5s cùng icon).
+                showDetailBubbleBriefly();
+            } else updateDetailBubble();
+            updateCancelVisibility();
+            if (AegisLogic.heartbeatRuns(isAnimatedState(stateName),
+                    phoneOpActive, stateName))
+                main.postDelayed(heartbeat, AegisLogic
+                        .heartbeatIntervalMs(isAnimatedState(stateName),
+                                phoneOpActive, stateName));
+            long autoIdleMs = AegisLogic.autoIdleDelayMs(stateName);
+            if (autoIdleMs > 0)
+                scheduleAutoIdle(ctx, gen, stateName, autoIdleMs);
+        });
+        // Pha kế tiếp trong hàng đợi lên sau khi pha này đủ giữ.
+        if (!phaseQueue.isEmpty()) {
+            QueuedPhase head = phaseQueue.peekFirst();
+            schedulePhaseQueueLocked(AegisLogic.phaseQueueDelayMs(
+                    stateName, displayPhaseSinceMs,
+                    System.currentTimeMillis(), head.state,
+                    head.detailChanged));
+        }
+    }
+    /** Về idle sau done/cancelled/helper transient CHỈ khi thật hết
+     *  việc: còn pha Lead (systemPhaseActive), lane thao tác máy
+     *  (phoneOpActive), remote hay request đang chạy thì giữ nguyên
+     *  pha/icon và kiểm lại sau 1 giây, tuyệt đối không về chấm idle
+     *  giữa luồng xóa pha (UI FAIL 0.9.111). Helper transient không
+     *  lane/pha (đã sẵn sàng/relay nối lại) vẫn gọn về idle sau 4s,
+     *  done giữ rõ 4,5s. Đã có pha mới xếp hàng (processing sau
+     *  done) thì auto-idle bị thay thế, không chèn idle vào giữa. */
+    private static void scheduleAutoIdle(Context ctx, long gen,
+            String stateName, long delayMs) {
+        main.postDelayed(() -> {
+            synchronized (FloatingButton.class) {
+                if (stateGeneration != gen || !stateName.equals(state)) return;
+                if (!phaseQueue.isEmpty()) return;
+                boolean stillActive = false;
+                try { stillActive = ctx != null
+                        && PlaybookEngine.hasCancellableRequest(ctx); }
+                catch (Exception ignored) {}
+                if (systemPhaseActive || phoneOpActive
+                        || activeRemoteOps > 0 || stillActive) {
+                    scheduleAutoIdle(ctx, gen, stateName, 1000);
+                    return;
+                }
+                setStateInternal(ctx, "idle", "Sẵn sàng", "", "", 0, 0, 0, "", 0);
+            }
+        }, delayMs);
+    }
+    /** Màu dòng journal: processing dùng rgb(96,165,250) đủ
+     *  contrast trên nền panel tối; arc icon giữ xanh đậm riêng. */
+    private static int journalStateColor(String s) {
+        return "processing".equals(s)
+                ? AegisLogic.JOURNAL_PROCESSING_COLOR : stateColor(s);
+    }
+    private static int stateColor(String s) {
+        return "processing".equals(s) ? Color.rgb(37, 99, 235)
+                : "waiting_lead".equals(s) || "lead_creating".equals(s) ? Color.rgb(192, 132, 252)
+                : "transferring_playbook".equals(s) ? Color.rgb(167, 139, 250)
+                : "executing".equals(s) || "capturing_lead".equals(s) ? Color.rgb(14, 165, 233)
+                : "waiting_app".equals(s) ? Color.rgb(34, 211, 238)
+                : "verifying".equals(s) ? Color.rgb(45, 212, 191)
+                : "retrying".equals(s) ? Color.rgb(251, 146, 60)
+                : "needs_confirmation".equals(s) ? Color.rgb(250, 204, 21)
+                : "helper_on".equals(s) ? Color.rgb(129, 140, 248)
+                : "helper_off".equals(s) ? Color.rgb(148, 163, 184)
+                : "done".equals(s) ? Color.rgb(52, 211, 153)
+                : "cancelled".equals(s) ? Color.rgb(148, 163, 184)
+                : "stuck".equals(s) ? Color.rgb(248, 113, 113)
+                : Color.rgb(56, 189, 248);
+    }
+    /** Relay nối lại: reset đồng hồ pha (không reset tổng yêu cầu), giữ
+     *  nguyên pha thật đang chạy; rảnh thì hiện helper_on ngắn. */
+    public static synchronized void noteRelayReconnected(Context ctx) {
+        long now = System.currentTimeMillis();
+        relayReconnectedMs = now;
+        phaseResetMs = now;
+        stateSinceMs = now;
+        phaseResetMs = now;
+        lastProgressMs = now;
+        if ("idle".equals(state) || "done".equals(state) || "cancelled".equals(state) || "retrying".equals(state)) {
+            long token = event(ctx, "helper_on", "Relay đã nối lại", "Lead đánh thức được", "", 0, 0, 0, "", 0);
+            // Relay nối lại không phải lane thao tác máy thật: chỉ gỡ token
+            // helper_on này, lane thật khác vẫn giữ cờ/icon phụ.
+            phoneOpFinished(token);
+        } else {
+            detailLabel = (detailLabel.isEmpty() ? "" : detailLabel + " · ") + "Relay đã nối lại";
+            main.post(() -> { updateStatusCard(0); updateDetailBubble();
+                if (orbView != null) orbView.invalidate(); });
+        }
+    }
+    /** Bubble KHÔNG ghim (Hào chốt thắng chuẩn ghim cũ): hiện khi đổi
+     *  pha/thao tác hoặc chạm 1, tự ẩn sau 3,5s + fade 0,6s; riêng
+     *  done giữ bubble 4,5s cùng icon cho rõ kết quả. Chạm 2 mở
+     *  panel ẩn ngay, kéo không hiện. Icon chính vẫn đổi pha/%/giây
+     *  liên tục khi bubble đã ẩn. */
+    private static void showDetailBubbleBriefly() {
+        showDetailBubbleBriefly(AegisLogic.bubbleShowMsForState(state));
+    }
+    private static void showDetailBubbleBriefly(long showMs) {
+        if (expanded || iconDragging) { hideDetailBubbleNow(); return; }
+        bubbleAutoHidden = false;
+        bubbleShowMs = Math.max(0L, showMs);
+        bubbleShownAtMs = System.currentTimeMillis();
+        bubbleHideAtMs = bubbleShownAtMs + bubbleShowMs;
+        final long gen = ++bubbleGeneration;
+        updateDetailBubble();
+        if (bubbleRoot != null) {
+            bubbleRoot.animate().cancel();
+            bubbleRoot.setAlpha(1f);
+        }
+        main.postDelayed(() -> {
+            synchronized (FloatingButton.class) {
+                if (gen != bubbleGeneration || expanded || bubbleRoot == null)
+                    return;
+                bubbleRoot.animate().alpha(0f).setDuration(BUBBLE_FADE_MS)
+                    .withEndAction(() -> {
+                        synchronized (FloatingButton.class) {
+                            if (gen != bubbleGeneration) return;
+                            bubbleAutoHidden = true;
+                            updateDetailBubble();
+                        }
+                    }).start();
+            }
+        }, bubbleShowMs);
+    }
+    private static void hideDetailBubbleNow() {
+        bubbleGeneration++;
+        bubbleAutoHidden = true;
+        // Ẩn ngay giữa fade: hủy animator + alpha về 1, lần hiện
+        // sau không mờ/kẹt alpha dở dang.
+        if (bubbleRoot != null) {
+            bubbleRoot.animate().cancel();
+            bubbleRoot.setAlpha(1f);
+        }
+        updateDetailBubble();
+    }
+    private static void updateDetailBubble() {
+        if (detailBubble == null || detailTitle == null || bubbleRoot == null) return;
+        // Không ghim: chỉ hiện trong cửa sổ hiện+fade kể từ lần hiện
+        // gần nhất (3,5s pha thường, 4,5s done); heartbeat không
+        // hồi sinh bubble.
+        boolean show = AegisLogic.bubbleVisibleAt(bubbleShownAtMs,
+                System.currentTimeMillis(), expanded, iconDragging,
+                hiddenForCommand, bubbleShowMs)
+                && !bubbleAutoHidden
+                && root != null && root.getVisibility() == View.VISIBLE;
+        if ("idle".equals(state) && bubbleShownAtMs == 0) show = false;
+        bubbleRoot.setVisibility(show ? View.VISIBLE : View.GONE);
+        detailBubble.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (bubbleScroll != null)
+            bubbleScroll.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (bubbleArrow != null) {
+            bubbleArrow.setVisibility(show ? View.VISIBLE : View.GONE);
+            bubbleArrow.setText("right".equals(dockSide) ? "\u25B6" : "\u25C0");
+        }
+        if (!show) {
+            if ("idle".equals(state)) {
+                detailTitle.setText("Sẵn sàng"); detailText.setText(""); detailMeta.setText("");
+            }
+            return;
+        }
+        int color = stateColor(state);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.rgb(10, 16, 28));
+        bg.setCornerRadius(dp(detailBubble.getContext(), 18));
+        bg.setStroke(Math.max(1, dp(detailBubble.getContext(), 1)),
+                Color.argb(170, Color.red(color), Color.green(color), Color.blue(color)));
+        detailBubble.setBackground(bg);
+        long nowMs = System.currentTimeMillis();
+        // Chỉ smallOp/phone-op MỚI HƠN pha đang hiển thị mới che
+        // tiêu đề bubble: smallOp cũ không che done/stuck/cancelled
+        // (đã xóa khi terminal áp) hay pha mới hơn; phoneOpBegin
+        // lúc done/idle hiện nhãn lane mới. Pha chính nằm ở meta
+        // agent/bước/%/giây.
+        if (!smallOpLabel.isEmpty()
+                && System.currentTimeMillis() - smallOpAtMs > 15000) {
+            smallOpLabel = ""; smallOpDetail = ""; smallOpAtMs = 0;
+        }
+        int titleSource = AegisLogic.bubbleTitleSource(state,
+                displayPhaseSinceMs,
+                smallOpLabel.isEmpty() ? 0 : smallOpAtMs,
+                phoneOpActive, phoneOpLabelAtMs,
+                !phoneOpLabel.isEmpty(), nowMs);
+        boolean showSmall = titleSource
+                == AegisLogic.BUBBLE_TITLE_SMALL_OP;
+        boolean showPhoneOp = titleSource
+                == AegisLogic.BUBBLE_TITLE_PHONE_OP;
+        // Bubble: thao tác Aegis chi tiết + tiến trình của agent
+        // đúng pha đang chạy. Không title/detail subagent (chỉ ở
+        // Danh sách AI/journal).
+        detailTitle.setText(showSmall ? smallOpLabel
+                : showPhoneOp ? phoneOpLabel : labelFor(state));
+        String bubbleDetail = showSmall ? smallOpDetail
+                : showPhoneOp ? "" : detailLabel;
+        // Chuẩn 30/12: hộp thoại chỉ Đang + Sắp, bỏ Đã xong
+        // (Đã xong nằm ở Nhật ký).
+        if (!showSmall && !showPhoneOp && !bubbleDetail.isEmpty())
+            bubbleDetail = "Đang: " + bubbleDetail;
+        if (!showSmall && !showPhoneOp
+                && !systemPhaseNextDetail.isEmpty())
+            bubbleDetail += (bubbleDetail.isEmpty() ? "" : "\n")
+                    + "Sắp: " + systemPhaseNextDetail;
+        if (bubbleDetail.isEmpty()) bubbleDetail = waitForLabel;
+        detailText.setText(bubbleDetail);
+        detailText.setVisibility(bubbleDetail.isEmpty() ? View.GONE : View.VISIBLE);
+        // Nguyên tử một event: smallOp hiện thì meta chỉ của
+        // smallOp (agent + giây smallOp), không trộn %/bước/giây
+        // của pha hệ thống khác; phone-op tương tự.
+        String meta = showSmall
+                ? ((nowMs - smallOpAtMs) / 1000) + " s"
+                : metaText(phoneOpActive
+                ? AegisLogic.phoneOpIconSeconds(state, phaseResetMs,
+                        phoneOpSinceMs, nowMs) * 1000L
+                : nowMs - phaseResetMs, true);
+        // Agent đang thao tác máy hiện rõ; không thao tác máy thì
+        // agent của pha hệ thống đang chạy (agentVi(state):
+        // systemPhaseAgent khi đúng pha, Lead khi chờ Lead...).
+        // Bước x/y + % thật + giây pha/tổng + lỗi ở meta.
+        String agent = showSmall ? smallOpAgent
+                : showPhoneOp ? "Aegis" : agentVi(state);
+        String metaLine = agent + (meta.isEmpty() ? "" : " · " + meta);
+        // Watchdog stale: pha đang chạy mà >15s không sự kiện thật
+        // thì nói rõ ngay trên bubble, icon không đơ im lặng.
+        long staleMs = System.currentTimeMillis() - lastProgressMs;
+        if (staleMs > 60000 && !"idle".equals(state)) {
+            detailText.setText("Dữ kiện cũ " + (staleMs / 1000)
+                    + " s, chưa có sự kiện mới\n" + bubbleDetail);
+            metaLine += " · stale " + (staleMs / 1000) + " s";
+        } else if (isAnimatedState(state) && staleMs > 15000)
+            metaLine += " · chưa có sự kiện mới " + (staleMs / 1000) + " s";
+        // Mất relay: hiện rõ mất kết nối/chờ đồng bộ + giây stale,
+        // sự kiện local vẫn hiện bình thường (không đơ giả).
+        if (LocalAgent.enabled && AppState.sessionActive
+                && !AppState.relayConnected)
+            metaLine += " · " + NetworkState.labelVi()
+                    + " · mất relay " + AppState.relayStaleSec()
+                    + " s, chờ đồng bộ";
+        if (showSmall && !smallOpError.isEmpty()
+                && !metaLine.contains(smallOpError))
+            metaLine += " · lỗi: " + smallOpError;
+        detailMeta.setText(metaLine);
+        detailMeta.setVisibility(View.VISIBLE);
+        positionBubbleWindow();
+    }
+    private static int screenWidth(Context c) {
+        return c.getResources().getDisplayMetrics().widthPixels;
+    }
+    /** Bề rộng panel responsive: min(356dp, màn hình - 16dp). */
+    private static int panelWidthPx(Context c) {
+        return Math.min(dp(c, 356), Math.max(0, screenWidth(c) - dp(c, 16)));
+    }
+    /** Bề rộng panel thu gọn khi AI thao tác máy. */
+    private static int panelCompactWidthPx(Context c) {
+        return Math.min(dp(c, 320), panelWidthPx(c));
+    }
+    /** Đặt bề rộng cửa sổ VÀ panel con cùng một giá trị, không bao
+     *  giờ lệch nhau (lệch là gravity END/START cắt chữ một phía,
+     *  lỗi panel lệch trái/cắt chữ 0.9.112). Mọi đường đổi bề rộng
+     *  panel (expand/compact/collapse) phải qua đây. */
+    private static void applyPanelWidthPx(int widthPx) {
+        if (params != null) params.width = widthPx;
+        if (panel != null && panel.getLayoutParams() != null
+                && panel.getLayoutParams().width != widthPx) {
+            panel.getLayoutParams().width = widthPx;
+            panel.requestLayout();
+        }
+    }
+    private static void layoutDockSide(Context base, WindowManager wm, View container) {
+        container.setLayoutDirection("right".equals(dockSide)
+                ? View.LAYOUT_DIRECTION_LTR : View.LAYOUT_DIRECTION_LTR);
+        if (container instanceof LinearLayout) {
+            ((LinearLayout) container).setGravity(Gravity.TOP
+                    | ("right".equals(dockSide) ? Gravity.END : Gravity.START));
+        }
+        try { base.getSharedPreferences("floating", Context.MODE_PRIVATE)
+                .edit().putString("dockSide", dockSide).apply(); } catch (Exception ignored) {}
+        positionRootWindow(base, wm, container);
+        positionBubbleWindow();
+    }
+    private static void positionRootWindow(Context base, WindowManager wm, View container) {
+        if (params == null || container == null) return;
+        int margin = dp(base, 8);
+        int w = expanded && params.width > 0 ? params.width
+                : expanded ? panelWidthPx(base) : dp(base, 64);
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.x = "right".equals(dockSide)
+                ? Math.max(margin, screenWidth(base) - w - margin) : margin;
+        params.y = Math.max(0, Math.min(params.y,
+                base.getResources().getDisplayMetrics().heightPixels - dp(base, 72)));
+        try { wm.updateViewLayout(container, params); } catch (Exception ignored) {}
+        refreshSingleIcon();
+    }
+    /** Compact/expand panel đã kéo: giữ nguyên vị trí người dùng,
+     *  chỉ clamp vào màn hình theo bề rộng mới, không snap dock. */
+    private static void clampPanelWindow(Context base, WindowManager wm,
+            View container) {
+        if (params == null || container == null) return;
+        int width = params.width > 0 ? params.width : panelWidthPx(base);
+        int maxX = Math.max(0, screenWidth(base) - width);
+        int rootH = container.getHeight() > 0
+                ? container.getHeight() : dp(base, 120);
+        int maxY = Math.max(0, base.getResources()
+                .getDisplayMetrics().heightPixels - rootH);
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.x = AegisLogic.clampInt(params.x, 0, maxX);
+        params.y = AegisLogic.clampInt(params.y, 0, maxY);
+        if (panelUserPositioned) {
+            panelUserX = params.x; panelUserY = params.y;
+        }
+        try { wm.updateViewLayout(container, params); } catch (Exception ignored) {}
+        refreshSingleIcon();
+    }
+    private static void positionBubbleWindow() {
+        if (bubbleRoot == null || bubbleParams == null || params == null
+                || bubbleRoot.getVisibility() != View.VISIBLE) return;
+        Context base = bubbleRoot.getContext();
+        WindowManager wm = (WindowManager) base.getSystemService(Context.WINDOW_SERVICE);
+        if (wm == null) return;
+        // Màn hẹp: bubble co theo màn hình, không tràn; chữ wrap tự cao.
+        int bubbleContentW = Math.min(dp(base, 196),
+                Math.max(dp(base, 120), screenWidth(base) - dp(base, 64)
+                        - dp(base, 22) - dp(base, 16)));
+        int bubbleW = bubbleContentW + dp(base, 22);
+        int iconX = params.x;
+        int iconW = dp(base, 64);
+        // Dock phải: hộp thoại bên trái icon, tam giác ▶ chỉ vào icon.
+        // Dock trái: hộp thoại bên phải icon, tam giác ◀ chỉ vào icon.
+        bubbleParams.gravity = Gravity.TOP | Gravity.START;
+        bubbleParams.x = "right".equals(dockSide)
+                ? Math.max(dp(base, 4), iconX - bubbleW - dp(base, 2))
+                : Math.min(screenWidth(base) - bubbleW - dp(base, 4),
+                        iconX + iconW + dp(base, 2));
+        int screenH = base.getResources().getDisplayMetrics().heightPixels;
+        // Bubble cực dài/font lớn: cap chiều cao và cuộn trong
+        // ScrollView tới meta (agent/bước/%/giây/lỗi ở cuối), không
+        // cắt meta như LinearLayout cap cứng trước đây.
+        int maxBubbleH = Math.max(dp(base, 72),
+                Math.min(screenH - dp(base, 8), dp(base, 360)));
+        detailBubble.measure(
+                View.MeasureSpec.makeMeasureSpec(bubbleContentW,
+                        View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0,
+                        View.MeasureSpec.UNSPECIFIED));
+        int naturalH = detailBubble.getMeasuredHeight();
+        int bubbleH = naturalH > 0
+                ? Math.min(maxBubbleH, naturalH) : dp(base, 72);
+        bubbleParams.height = bubbleH;
+        bubbleParams.y = Math.max(dp(base, 4), Math.min(
+                params.y + dp(base, 32) - bubbleH / 2,
+                Math.max(dp(base, 4), screenH - bubbleH - dp(base, 4))));
+        // Thứ tự con trong cửa sổ hộp thoại đổi theo phía dock.
+        bubbleRoot.removeAllViews();
+        View bubbleBody = bubbleScroll != null ? bubbleScroll : detailBubble;
+        LinearLayout.LayoutParams bubbleLp = new LinearLayout.LayoutParams(
+                bubbleContentW, bubbleH);
+        LinearLayout.LayoutParams arrowLp = new LinearLayout.LayoutParams(dp(base,22),
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        if ("right".equals(dockSide)) {
+            bubbleRoot.addView(bubbleBody, bubbleLp);
+            bubbleRoot.addView(bubbleArrow, arrowLp);
+        } else {
+            bubbleRoot.addView(bubbleArrow, arrowLp);
+            bubbleRoot.addView(bubbleBody, bubbleLp);
+        }
+        try { wm.updateViewLayout(bubbleRoot, bubbleParams); } catch (Exception ignored) {}
+        final android.widget.ScrollView scroll = bubbleScroll;
+        if (scroll != null) {
+            final boolean overflow = naturalH > bubbleH;
+            scroll.post(() -> {
+                if (bubbleScroll != scroll) return;
+                if (overflow) scroll.fullScroll(View.FOCUS_DOWN);
+                else scroll.scrollTo(0, 0);
+            });
+        }
+    }
+    /** Suy pha Lead/hệ thống từ tiêu đề khi Lead chưa gửi agentVi riêng. */
+    private static String inferPhaseAgent(String title, String s) {
+        String t = title == null ? "" : title.toLowerCase(java.util.Locale.ROOT);
+        if (t.contains("nghiên cứu") || t.contains("research")) return "Nghiên cứu";
+        if (t.contains("debug") || t.contains("rà lỗi")) return "Debug";
+        if (t.contains("build") || t.contains("đóng gói")) return "Build";
+        if (t.contains("giao diện") || t.contains(" ui") || t.startsWith("ui")) return "UI";
+        if (t.contains("code") || t.contains("sửa") || t.contains("viết")) return "Code";
+        if ("waiting_lead".equals(s) || t.contains("chờ")) return "Chờ";
+        return "Lead";
+    }
+    /** Trạng thái thao tác thật trên điện thoại (icon chính đổi glyph). */
+    private static boolean isPhoneOpState(String s) {
+        // verifying là thao tác máy nhất quán mọi nơi (icon/bubble/journal).
+        return "executing".equals(s) || "waiting_app".equals(s)
+                || "verifying".equals(s)
+                || "capturing_lead".equals(s) || "helper_on".equals(s)
+                || "helper_off".equals(s);
+    }
+    private static String phoneOpGlyph(String label) {
+        String t = label == null ? "" : label.toLowerCase(java.util.Locale.ROOT);
+        if (t.contains("vuốt")) return "swipe";
+        if (t.contains("nhập") || t.contains("gõ") || t.contains("type")) return "type";
+        if (t.contains("mở app") || t.contains("open")) return "open";
+        if (t.contains("cài") || t.contains("install")) return "install";
+        if (t.contains("kiểm chứng") || t.contains("xác minh")) return "verify";
+        if (t.contains("helper") || t.contains("phụ trợ") || t.contains("cận root")) {
+            if (t.contains("tắt") || t.contains("đóng băng")) return "helper_off";
+            if (t.contains("bật") || t.contains("khôi phục")
+                    || t.contains("nối lại")) return "helper_on";
+            return "helper";
+        }
+        if (t.contains("chụp") || t.contains("đọc màn hình") || t.contains("vlm")) return "capture";
+        if (t.contains("chạm") || t.contains("tap")) return "tap";
+        return "generic";
+    }
+    /** Chuẩn icon (Hào chốt 29/12/2026, thắng cụm hai icon): chỉ MỘT
+     *  icon chính Minimal Ring. Thao tác máy: glyph thao tác ở tâm +
+     *  vòng % tổng quát Lead. Không thao tác máy: %/giây pha Lead.
+     *  Không chữ cái agent, không cửa sổ phụ. */
+    private static void refreshSingleIcon() {
+        if (orbView != null) orbView.invalidate();
+        if (statusOrb != null) statusOrb.invalidate();
+        if (circle != null) {
+            String label = phoneOpActive && !phoneOpLabel.isEmpty()
+                    ? smallOpAgent + " đang thao tác: " + phoneOpLabel
+                    : labelFor(state);
+            circle.setContentDescription(label);
+        }
+    }
+    /** Agent nào đang làm: hiện rõ trong hộp thoại theo sự kiện thật. */
+    private static String agentViForState(String s) {
+        if ("waiting_lead".equals(s) || "lead_creating".equals(s)
+                || "transferring_playbook".equals(s)) return "Lead";
+        if ("helper_on".equals(s) || "helper_off".equals(s)) return "Helper";
+        if ("needs_confirmation".equals(s)) return "Chờ Hào";
+        if ("capturing_lead".equals(s)) return "Aegis → Lead";
+        return "Aegis";
+    }
+    private static String agentVi(String s) {
+        // Chỉ event đúng pha hệ thống mới mang agent pha đó; helper/
+        // executing chèn vào ghi Helper/Aegis, không gán Debug/Build.
+        if (systemPhaseActive && !systemPhaseAgent.isEmpty()
+                && s != null && s.equals(systemPhaseState))
+            return systemPhaseAgent;
+        if ("waiting_lead".equals(s) || "lead_creating".equals(s)
+                || "transferring_playbook".equals(s)) return "Lead";
+        if ("helper_on".equals(s) || "helper_off".equals(s)) return "Helper";
+        if ("needs_confirmation".equals(s)) return "Chờ Hào";
+        if ("capturing_lead".equals(s)) return "Aegis → Lead";
+        return "Aegis";
+    }
+    private static String metaText(long elapsedMs) { return metaText(elapsedMs, false); }
+    /** compact=true cho hộp thoại: một dòng rút gọn, không tràn 2 dòng. */
+    private static String metaText(long elapsedMs, boolean compact) {
+        StringBuilder b = new StringBuilder();
+        if (executionStepTotal > 0) {
+            if (compact) {
+                b.append("Bước ").append(executionStepCurrent).append("/")
+                 .append(executionStepTotal).append(" · ")
+                 .append(AegisLogic.progressPercent(completedSteps, executionStepTotal, executionSubCurrent, executionSubTotal)).append("%");
+            } else {
+                b.append("Bước ").append(executionStepCurrent).append("/")
+                 .append(executionStepTotal).append(" · đã kiểm chứng ")
+                 .append(completedSteps).append("/").append(executionStepTotal)
+                 .append(" · ").append(AegisLogic.progressPercent(completedSteps, executionStepTotal, executionSubCurrent, executionSubTotal)).append("%");
+            }
+        } else if (executionStepCurrent > 0 || completedSteps > 0) {
+            // Chưa biết tổng bước: hiện bước thật + giây, không bịa %.
+            b.append("Bước ").append(Math.max(executionStepCurrent, completedSteps));
+            if (completedSteps > 0)
+                b.append(" · đã kiểm chứng ").append(completedSteps);
+        }
+        // Không bỏ waitFor/lỗi để rút gọn: bubble wrap tự cao, giữ đủ
+        // bước/%/giây/chờ/lỗi.
+        if (!waitForLabel.isEmpty()) {
+            if (b.length() > 0) b.append(" · ");
+            b.append(waitForLabel);
+        }
+        if (isAnimatedState(state) || phoneOpActive) {
+            // Mọi pha animated (kể cả processing chưa có bước) đều có
+            // giây tăng; helper chèn trên terminal cũng vậy.
+            if (b.length() > 0) b.append(" · ");
+            if (compact) {
+                // NBSP trước s: giây không bị wrap tách số khỏi đơn vị.
+                b.append(Math.max(0, elapsedMs) / 1000).append("\u00A0s");
+                if (requestStartedMs > 0)
+                    b.append("/").append((System.currentTimeMillis() - requestStartedMs) / 1000).append("\u00A0s");
+            } else {
+                b.append("pha ").append(elapsedMs / 1000).append(" giây");
+                if (requestStartedMs > 0) {
+                    b.append(" · tổng ").append((System.currentTimeMillis() - requestStartedMs) / 1000)
+                     .append(" giây");
+                }
+            }
+        }
+        if (!errorLabel.isEmpty()) {
+            if (b.length() > 0) b.append(" · ");
+            b.append(errorLabel);
+        }
+        return b.toString();
+    }
+    private static void updateStatusCard(long elapsedMs) {
+        if (statusCard == null || status == null) return;
+        int color = stateColor(state);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.argb(26, Color.red(color), Color.green(color), Color.blue(color)));
+        bg.setCornerRadius(20 * statusCard.getResources().getDisplayMetrics().density);
+        bg.setStroke(Math.max(1, (int)(statusCard.getResources().getDisplayMetrics().density)),
+                Color.argb(110, Color.red(color), Color.green(color), Color.blue(color)));
+        statusCard.setBackground(bg);
+        status.setText(stateLabel);
+        if (statusOrb != null) statusOrb.invalidate();
+        if (statusElapsed != null) {
+            String meta = metaText(elapsedMs);
+            String baseDetail = systemPhaseActive && !smallOpLabel.isEmpty()
+                    ? smallOpLabel + (detailLabel.isEmpty() ? "" : " · " + detailLabel)
+                    : detailLabel;
+            String detail = baseDetail.isEmpty() ? meta
+                    : meta.isEmpty() ? baseDetail : baseDetail + " · " + meta;
+            statusElapsed.setText(detail);
+            statusElapsed.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        updateJournal();
+    }
+    private static void stylePanelTabs(Context base) {
+        if (journalTab == null || helperTab == null || agentsTab == null) return;
+        for (Button tab : new Button[]{journalTab, helperTab, agentsTab}) {
+            boolean active = (tab == journalTab && "journal".equals(panelPage))
+                    || (tab == helperTab && "helper".equals(panelPage))
+                    || (tab == agentsTab && "agents".equals(panelPage));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(active ? Color.argb(52, 56, 189, 248) : Color.argb(18, 148, 197, 255));
+            bg.setCornerRadius(dp(base, 999));
+            bg.setStroke(Math.max(1, dp(base,1)),
+                    active ? Color.argb(190, 56, 189, 248) : Color.argb(52, 148, 197, 255));
+            tab.setBackground(bg);
+            tab.setTextColor(active ? Color.rgb(224,242,254) : Color.rgb(148,163,184));
+            tab.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        }
+        if (journalScroll != null) journalScroll.setVisibility(
+                "journal".equals(panelPage) ? View.VISIBLE : View.GONE);
+        if (helperScroll != null) helperScroll.setVisibility(
+                "helper".equals(panelPage) ? View.VISIBLE : View.GONE);
+        if (agentsScroll != null) agentsScroll.setVisibility(
+                "agents".equals(panelPage) ? View.VISIBLE : View.GONE);
+    }
+    private static void showPanelPage(Context base, String page) {
+        panelPage = "helper".equals(page) ? "helper"
+                : "agents".equals(page) ? "agents" : "journal";
+        stylePanelTabs(base);
+        if ("helper".equals(panelPage)) refreshHelperPanel();
+        else if ("agents".equals(panelPage)) renderAgentCards();
+        else updateJournal();
+        restartAgentsTick();
+    }
+    /** Thẻ Danh sách AI: hoạt động/tắt, thời gian hoạt động, nhiệm
+     *  vụ, đang làm gì, bước/%/giây/lỗi thật từ registry progress.
+     *  Chưa có dữ kiện thì ghi rõ, không bịa. */
+    private static void renderAgentCards() {
+        if (agentsList == null || appContext == null) return;
+        Context base = agentsList.getContext();
+        final int keepScrollY = agentsScroll == null ? 0
+                : agentsScroll.getScrollY();
+        agentsList.removeAllViews();
+        try {
+            ensureJournalLoaded(appContext);
+            // AI đang thao tác máy xếp đầu nhóm hoạt động; hết
+            // thao tác thì owner rỗng, không giữ badge stale.
+            agentsRegistry.setPhoneOpOwner(
+                    phoneOpActive ? smallOpAgent : "");
+            java.util.List<AgentRegistry.Row> rows =
+                    agentsRegistry.snapshot(System.currentTimeMillis());
+            int activeCount = 0;
+            for (AgentRegistry.Row r : rows) if (r.active) activeCount++;
+            // Hai mục (Hào chốt 30/12/2026): Đang hoạt động trước
+            // (thao tác máy -> % cao -> tín hiệu mới, snapshot đã
+            // xếp), Đang off sau; thẻ gọn, wrap không cắt, cuộn
+            // trong agentsScroll, giữ vị trí cuộn khi render lại
+            // mỗi event/tick 1s.
+            addAgentSectionHeader(base,
+                    "Đang hoạt động (" + activeCount + ")");
+            boolean offHeaderAdded = false;
+            for (AgentRegistry.Row r : rows) {
+                if (!r.active && !offHeaderAdded) {
+                    addAgentSectionHeader(base, "Đang off ("
+                            + (rows.size() - activeCount) + ")");
+                    offHeaderAdded = true;
+                }
+                int color = r.active ? Color.rgb(52, 211, 153)
+                        : "stuck".equals(r.state)
+                                ? Color.rgb(248, 113, 113)
+                                : Color.rgb(148, 163, 184);
+                LinearLayout card = new LinearLayout(base);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(dp(base, 12), dp(base, 6),
+                        dp(base, 12), dp(base, 6));
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(Color.argb(24, Color.red(color),
+                        Color.green(color), Color.blue(color)));
+                bg.setCornerRadius(dp(base, 14));
+                bg.setStroke(Math.max(1, dp(base, 1)), Color.argb(105,
+                        Color.red(color), Color.green(color),
+                        Color.blue(color)));
+                card.setBackground(bg);
+                TextView title = new TextView(base);
+                title.setText((r.active ? "● " : "○ ") + r.agent
+                        + " · " + r.stateVi
+                        + (r.phoneOpOwner && r.active
+                                ? " · đang thao tác máy" : ""));
+                title.setTextColor(color);
+                title.setTextSize(13);
+                title.setTypeface(Typeface.DEFAULT_BOLD);
+                title.setEllipsize(null);
+                card.addView(title);
+                // Chuẩn 30/12: Danh sách AI chỉ online/off/kẹt.
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT);
