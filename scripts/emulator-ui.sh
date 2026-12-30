@@ -266,7 +266,11 @@ for attempt in range(3):
                    timeout=30, check=True)
     try:
         st = wait_for("08-panel-open",
-                      lambda s: floating(s).get("expanded") is True, 10)
+                      lambda s: floating(s).get("expanded") is True
+                      and floating(s).get("journalVisible") is True
+                      and (floating(s).get("journalTabBounds") or [-1])[0] >= 0
+                      and (floating(s).get("helperTabBounds") or [-1])[0] >= 0
+                      and (floating(s).get("agentsTabBounds") or [-1])[0] >= 0, 20)
         break
     except SystemExit:
         if attempt == 2:
