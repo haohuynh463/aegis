@@ -60,12 +60,12 @@ import uuid
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-AGENTS = ("Lead", "Code-Android", "Code-Helper", "UI-Panel", "UI-Icon", "Debug-Logic", "Debug-Device")
+AGENTS = ("Lead", "Code-Main", "Code-Sup", "UI-Emulator", "UI-Device", "Debug-Emulator", "Debug-Device")
 # Tên cũ chỉ là alias đầu vào, canonicalize trước khi phát để
 # Danh sách AI không sinh thẻ legacy Debug/Build/Code/UI.
-AGENT_ALIASES = {"Nghiên cứu": "Lead", "Chờ": "Lead", "Code": "Code-Android",
-                 "Build": "Code-Android", "UI": "UI-Panel",
-                 "Debug": "Debug-Logic", "Helper": "Code-Helper"}
+AGENT_ALIASES = {"Nghiên cứu": "Lead", "Chờ": "Lead", "Code": "Code-Main",
+                 "Build": "Code-Main", "UI": "UI-Emulator",
+                 "Debug": "Debug-Emulator", "Helper": "Code-Sup"}
 
 
 def canonical_agent(agent):
