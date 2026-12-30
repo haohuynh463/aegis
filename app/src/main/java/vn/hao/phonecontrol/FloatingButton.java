@@ -567,11 +567,13 @@ public final class FloatingButton {
                 lastEnsureAction = "attach_pending_keep_root";
                 return;
             }
-            // Đang mở panel/thao tác máy: hoãn đổi owner/type overlay
-            // (detach+attach làm panel sập giữa chừng, emulator
-            // 09-panel-journal fail); thu panel xong ensure sau mới đổi.
+            // Đang mở panel/thao tác máy/pha animated: hoãn đổi
+            // owner/type overlay (detach+attach làm panel sập/bubble
+            // mất giữa chừng, emulator 09-panel/07-processing fail);
+            // về idle/done ensure sau mới đổi.
             if (root.isAttachedToWindow()
                     && (expanded || phoneOpActive
+                            || isAnimatedState(state)
                             || System.currentTimeMillis()
                                     - lastOwnerSwitchMs < 10000
                             || !(AppState.accessibility != null
