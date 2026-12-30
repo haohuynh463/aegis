@@ -23,7 +23,7 @@ echo "boot_completed=$(adb_t shell getprop sys.boot_completed 2>/dev/null || tru
 for k in window_animation_scale transition_animation_scale animator_duration_scale; do
   adb_t shell settings put global "$k" 0 >/dev/null || true
 done
-adb_t install -r "$APK" | tee "$OUT/install.log"
+timeout 180 adb install -r --no-incremental "$APK" | tee "$OUT/install.log"
 grep -q "Success" "$OUT/install.log" || fail "install không Success"
 # Cấp overlay + quyền runtime/secure qua adb (emulator, không máy thật).
 adb_t shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow || true

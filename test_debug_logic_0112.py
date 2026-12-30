@@ -204,7 +204,7 @@ uses_screen = all(s in FB for s in (
     "windowRoot.getLocationOnScreen(loc)",
     '"bubbleBounds", viewBoundsJson(bubbleRoot, false, bubbleRoot)',
     '"panelBounds", viewBoundsJson(panel, true, root)',
-    '"confirmButtonBounds", viewBoundsJson(confirmButton, true, root)'))
+    '"confirmButtonBounds", viewReallyVisible(choiceButton(0), true)'))
 tap = evid("status-tap1b.json")
 conf = evid("status-confirm.json")
 case("bubble_bounds_screen_coords", uses_screen,
