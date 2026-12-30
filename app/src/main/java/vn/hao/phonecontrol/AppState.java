@@ -26,6 +26,34 @@ public final class AppState {
     public static volatile long sessionStartedAt = 0L;
     public static volatile long lastCommandAt = 0L;
     public static volatile boolean relayConnected = false;
+    public static volatile long relayLastConnectedAtMs = 0L;
+    public static volatile long relayDisconnectedSinceMs = 0L;
+    /** Tiến độ phát khi mất relay, chờ đồng bộ khi nối lại. */
+    public static volatile int progressPendingSync = 0;
+    public static void setRelayConnected(boolean connected) {
+        long now = System.currentTimeMillis();
+        if (connected && !relayConnected) {
+            relayLastConnectedAtMs = now;
+            relayDisconnectedSinceMs = 0L;
+            // Nối lại: hàng đợi tiến độ coi như đồng bộ xong một
+            // lượt (seq chống replay ở FloatingButton giữ nguyên).
+            progressPendingSync = 0;
+        } else if (!connected && relayConnected) {
+            relayDisconnectedSinceMs = now;
+        } else if (!connected && relayDisconnectedSinceMs == 0L
+                && sessionActive) {
+            relayDisconnectedSinceMs = now;
+        }
+        relayConnected = connected;
+    }
+    public static long relayStaleSec() {
+        if (relayConnected) return 0L;
+        long since = relayDisconnectedSinceMs > 0
+                ? relayDisconnectedSinceMs : relayLastConnectedAtMs;
+        return since > 0
+                ? Math.max(0L, (System.currentTimeMillis() - since) / 1000)
+                : 0L;
+    }
     public static volatile String relayState = "chưa cấu hình";
     public static volatile RelayClient relayClient;
     /** Treo máy idle: đang bật / đang hiện trên màn hình / mốc bắt đầu. */
