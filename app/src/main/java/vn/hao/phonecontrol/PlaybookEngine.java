@@ -745,7 +745,10 @@ public final class PlaybookEngine {
             }
         }
         if (best == null) {
-            JSONObject dynamic = dynamicOpenApp(ctx, text);
+            // Đích gỡ lỗi/dev-options bị chặn thì không cho
+            // dynamicOpenApp ("bật ..." mở app) chạm máy thay thế.
+            JSONObject dynamic = devBlocked ? null
+                    : dynamicOpenApp(ctx, text);
             if (dynamic != null) return run(ctx, dynamic, text, execute, t0, gen, confirmBypass);
             long now = System.currentTimeMillis();
             JSONObject pending = new JSONObject().put("text", text)

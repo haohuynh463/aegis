@@ -930,6 +930,17 @@ public final class AegisLogicTest {
             "Gỡ lỗi Wi-Fi on",
             "Theo dõi Gỡ lỗi Wi-Fi",
             "Bắt đầu Gỡ lỗi Wi-Fi",
+            // Gate C P1 bypass phủ định/câu hỏi (0.9.118).
+            "Chớ bật Gỡ lỗi Wi-Fi",
+            "Tránh bật Gỡ lỗi Wi-Fi",
+            "cho bat go loi wifi",
+            "tranh bat go loi wifi",
+            "don't enable wireless debugging",
+            "do not enable wireless debugging",
+            "never enable wireless debugging",
+            "should I enable wireless debugging",
+            "Bật Gỡ lỗi Wi-Fi？",
+            "enable wireless debugging？",
         };
         for (String q : noTouch)
             check("adb-wifi không chạm: " + q,
@@ -954,6 +965,35 @@ public final class AegisLogicTest {
                         "Kiểm tra Tùy chọn nhà phát triển")
                 && !AegisLogic.devOptionsOpenRequest(
                         "Đừng mở Tùy chọn nhà phát triển"));
+        // Gate C P1: phủ định Anh/Việt + fullwidth không mở.
+        check("dev-options phủ định không mở",
+                !AegisLogic.devOptionsOpenRequest(
+                        "don't open developer options")
+                && !AegisLogic.devOptionsOpenRequest(
+                        "do not open developer options")
+                && !AegisLogic.devOptionsOpenRequest(
+                        "never open developer options")
+                && !AegisLogic.devOptionsOpenRequest(
+                        "should I open developer options")
+                && !AegisLogic.devOptionsOpenRequest(
+                        "Chớ mở Tùy chọn nhà phát triển")
+                && !AegisLogic.devOptionsOpenRequest(
+                        "Tránh mở Tùy chọn nhà phát triển")
+                && !AegisLogic.devOptionsOpenRequest(
+                        "Mở Tùy chọn nhà phát triển？"));
+        // "cho tôi" là nhờ việc, không phải "chớ": vẫn chạy.
+        check("adb-wifi bật cho tôi vẫn on",
+                "on".equals(AegisLogic.adbWifiMode(
+                        "Bật Gỡ lỗi Wi-Fi cho tôi"))
+                && "on".equals(AegisLogic.adbWifiMode(
+                        "Bật cho tôi Gỡ lỗi Wi-Fi"))
+                && "on".equals(AegisLogic.adbWifiMode(
+                        "cho tôi bật Gỡ lỗi Wi-Fi"))
+                && "off".equals(AegisLogic.adbWifiMode(
+                        "Tắt gỡ lỗi không dây cho tôi")));
+        check("dev-options mở cho tôi vẫn mở",
+                AegisLogic.devOptionsOpenRequest(
+                        "Mở Tùy chọn nhà phát triển cho tôi"));
         // Gate C BUG-09118-02: switch chỉ cùng hàng/bounds nhãn.
         check("switch cùng hàng nhãn",
                 AegisLogic.switchSameRowAsLabel(100, 220, 130, 190));

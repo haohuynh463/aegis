@@ -950,18 +950,59 @@ final class AegisLogic {
                 .replaceAll("[^a-z0-9]+", " ").trim()
                 .replaceAll("\\s+", " ").replace("wi fi", "wifi");
     }
-    /** Câu hỏi/kiểm tra/phủ định chung: có là không chạm máy. */
-    private static boolean questionCheckOrNegated(String f) {
+    /** Câu hỏi/kiểm tra/phủ định chung: có là không chạm máy.
+     *  Gate C P1: "Chớ/Tránh bật", don't/do not/never/should I,
+     *  dấu hỏi fullwidth ？ đều phủ định/câu hỏi. "cho" fold từ
+     *  "chớ" chỉ phủ định khi đứng trước động từ và không phải
+     *  "cho tôi/mình/phép": "bật ... cho tôi" vẫn là lệnh thật. */
+    private static boolean questionCheckOrNegated(String raw, String f) {
+        if (raw != null && (raw.contains("?") || raw.contains("？")
+                || raw.contains("؟") || raw.contains("‽")))
+            return true;
+        // "chớ" có dấu là phủ định bất kể vị trí; fold mất dấu nên
+        // phải soi raw (NFC gộp dạng tổ hợp) trước khi fold.
+        String nfc = java.text.Normalizer.normalize(
+                raw == null ? "" : raw, java.text.Normalizer.Form.NFC)
+                .toLowerCase(java.util.Locale.ROOT);
+        for (String t : nfc.split("[^\\p{L}]+"))
+            if ("chớ".equals(t)) return true;
         String p = " " + f + " ";
         String[] phrases = {" kiem tra ", " trang thai ", " the nao ",
             " la gi ", " o dau ", " hay khong ", " duoc khong ",
             " co phai ", " phai khong ", " vi sao ", " tai sao ",
-            " theo doi ", " bat dau "};
+            " theo doi ", " bat dau ", " co nen ", " should i "};
         for (String ph : phrases) if (p.contains(ph)) return true;
         String[] tokens = {"dung", "khong", "chua", "khoan", "cam",
-            "ngung", "dang", "xem", "hoi", "sao"};
-        for (String t : f.split(" "))
+            "ngung", "dang", "xem", "hoi", "sao", "tranh",
+            // don't -> "don t"; do not/never/should I enable.
+            "don", "dont", "not", "never", "should", "cannot",
+            "cant", "wont", "isnt", "arent", "doesnt"};
+        String[] words = f.split(" ");
+        for (String t : words)
             for (String bad : tokens) if (bad.equals(t)) return true;
+        // "cho" không dấu trước động từ: "cho bat ..." = chớ bật,
+        // nhưng "cho toi/minh/phep bat ..." là nhờ/cho phép, và
+        // "bat ... cho toi" (cho sau động từ) là lệnh thật.
+        int firstVerb = -1;
+        for (int i = 0; i < words.length; i++) {
+            String t = words[i];
+            if ("bat".equals(t) || "tat".equals(t) || "doi".equals(t)
+                    || "enable".equals(t) || "disable".equals(t)
+                    || "toggle".equals(t) || "mo".equals(t)
+                    || "vao".equals(t) || "open".equals(t)) {
+                firstVerb = i; break;
+            }
+        }
+        for (int i = 0; i < words.length; i++) {
+            if (!"cho".equals(words[i])) continue;
+            if (firstVerb >= 0 && i > firstVerb) continue;
+            String next = i + 1 < words.length ? words[i + 1] : "";
+            if ("toi".equals(next) || "minh".equals(next)
+                    || "phep".equals(next) || "em".equals(next)
+                    || "anh".equals(next) || "chi".equals(next)
+                    || "ban".equals(next)) continue;
+            return true;
+        }
         return false;
     }
     /** Parse lệnh Gỡ lỗi Wi-Fi fail-closed: chỉ đúng MỘT động từ
@@ -970,7 +1011,7 @@ final class AegisLogic {
      *  cùng lúc, mở/xem, mode lạ, không động từ: trả "" = không
      *  chạm. "không dây" là tên đích, không phải phủ định. */
     static String adbWifiMode(String raw) {
-        if (raw == null || raw.contains("?")) return "";
+        if (raw == null) return "";
         String f = foldVi(raw);
         boolean target = f.contains("go loi wifi")
                 || f.contains("go loi khong day")
@@ -978,7 +1019,7 @@ final class AegisLogic {
                 || f.contains("adb wifi");
         if (!target) return "";
         String stripped = f.replace("go loi khong day", "go loi");
-        if (questionCheckOrNegated(stripped)) return "";
+        if (questionCheckOrNegated(raw, stripped)) return "";
         boolean on = false, off = false, toggle = false;
         for (String t : stripped.split(" ")) {
             if ("bat".equals(t) || "enable".equals(t)) on = true;
@@ -992,11 +1033,11 @@ final class AegisLogic {
     /** Mở Tùy chọn nhà phát triển cũng fail-closed: phải có mở/vào
      *  rõ ràng, không câu hỏi/kiểm tra/phủ định/bật-tắt-đổi. */
     static boolean devOptionsOpenRequest(String raw) {
-        if (raw == null || raw.contains("?")) return false;
+        if (raw == null) return false;
         String f = foldVi(raw);
         if (!f.contains("tuy chon nha phat trien")
                 && !f.contains("developer options")) return false;
-        if (questionCheckOrNegated(f)) return false;
+        if (questionCheckOrNegated(raw, f)) return false;
         boolean open = false;
         for (String t : f.split(" ")) {
             if ("mo".equals(t) || "vao".equals(t) || "open".equals(t))
