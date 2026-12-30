@@ -573,7 +573,9 @@ public final class FloatingButton {
             // về idle/done ensure sau mới đổi.
             if (root.isAttachedToWindow()
                     && (expanded || phoneOpActive
-                            || isAnimatedState(state)
+                            || !"idle".equals(state)
+                            || System.currentTimeMillis()
+                                    - lastProgressMs < 10000
                             || System.currentTimeMillis()
                                     - lastOwnerSwitchMs < 10000
                             || !(AppState.accessibility != null
