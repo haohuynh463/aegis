@@ -153,7 +153,7 @@ public final class LocalAgent {
         // Enforce NGOÀI khóa LocalAgent: enforce mark Bootstrap,
         // Bootstrap.start giữ Bootstrap -> setEnabled; giữ
         // LocalAgent trong lúc mark là đảo khóa deadlock.
-        if (enforceAfter) CleanOffState.enforce(ctx, "local_ai_off");
+        if (enforceAfter) { try { CleanOffState.enforce(ctx, "local_ai_off"); } catch (Throwable e) { AppState.audit(ctx,"STOP_STEP_FAIL","cleanOff:"+e.getClass().getSimpleName()); } }
     }
     private static synchronized boolean setEnabledLocked(Context ctx, boolean on) {
         boolean wasEnabled = enabled;
@@ -185,11 +185,11 @@ public final class LocalAgent {
             dismissTexts = new ArrayList<>();
             dismissUntilAt = 0L;
             stopIdleChecker();
-            VoiceEngine.stop(ctx);
-            FloatingButton.stop(ctx);
-            LocalModel.stopServer(ctx);
-            ScreenWake.release();
-            if (AppState.idleActive) IdleOverlay.hideCompletely(ctx);
+            try { VoiceEngine.stop(ctx); } catch (Throwable e1) { AppState.audit(ctx,"STOP_STEP_FAIL","voice:"+e1.getClass().getSimpleName()); }
+            try { FloatingButton.stop(ctx); } catch (Throwable e2) { AppState.audit(ctx,"STOP_STEP_FAIL","floating:"+e2.getClass().getSimpleName()); }
+            try { LocalModel.stopServer(ctx); } catch (Throwable e3) { AppState.audit(ctx,"STOP_STEP_FAIL","llm:"+e3.getClass().getSimpleName()); }
+            try { ScreenWake.release(); } catch (Throwable ignored) {}
+            try { if (AppState.idleActive) IdleOverlay.hideCompletely(ctx); } catch (Throwable ignored) {}
             // Tắt = máy sạch như chưa bật: dev/ADB/ADB Wi-Fi=0, gỡ Trợ năng
             // của mình, kết thúc helper, đóng băng helper, VPN Aegis bật
             // thì ngắt, khôi phục khóa xoay. Mọi đường tắt đều qua đây.
