@@ -201,6 +201,13 @@ public final class FloatingButton {
     // Root cũ gỡ không hết (WindowManager owner đổi): giữ tham chiếu
     // mồ côi, attach mới phải gỡ xong mới được tạo icon thứ hai.
     private static View orphanRoot = null;
+    private static View orphanBubbleRoot = null;
+    // Mốc addView root gần nhất: WindowManager gắn cửa sổ bất đồng
+    // bộ, root vừa addView có thể chưa isAttachedToWindow trong vài
+    // chục ms. ensureVisible trong cửa sổ này mà tưởng root rớt rồi
+    // null + attach root thứ hai là sinh 2 icon/2 bubble (đo thật
+    // 14:21 30/12/2026: FLOATING_ON hai lần cách nhau 16ms lúc Bật).
+    private static volatile long attachPendingSinceMs = 0;
     private static volatile int detachCount = 0;
     private static volatile boolean attachCounted = false;
     private static volatile int hideForCommandCount = 0;
@@ -546,11 +553,21 @@ public final class FloatingButton {
                 return;
             }
             if (root == null) { attach(appContext); return; }
-            // MỘT icon duy nhất: root còn attached thì giữ nguyên
-            // bất kể owner/type đổi; detach+attach lại là đường sinh
-            // icon trùng khi removeView không hết (đo thật 09:34
-            // ba icon). Chỉ attach lại khi root thật sự rớt cửa sổ.
-            if (root.isAttachedToWindow()) {
+            // Root vừa addView chưa kịp attached (attach bất đồng bộ):
+            // tuyệt đối không null/attach thêm trong grace 3 giây,
+            // đó là đường sinh icon thứ hai lúc Bật (14:21 30/12).
+            if (!root.isAttachedToWindow()
+                    && attachPendingSinceMs > 0
+                    && System.currentTimeMillis() - attachPendingSinceMs
+                            < 3000) {
+                lastEnsureAction = "attach_pending_keep_root";
+                return;
+            }
+            if (root.isAttachedToWindow()
+                    && !(AppState.accessibility != null
+                            && (attachOwner != AppState.accessibility
+                            || overlayType != WindowManager.LayoutParams
+                                    .TYPE_ACCESSIBILITY_OVERLAY))) {
                 if (root.getVisibility() != View.VISIBLE) {
                     root.setVisibility(View.VISIBLE);
                     root.setAlpha(1f);
@@ -579,9 +596,12 @@ public final class FloatingButton {
                 return;
             }
             if (!root.isAttachedToWindow()) {
-                // Root cũ không còn gắn cửa sổ: bỏ tham chiếu và gắn lại sạch.
-                if (attachCounted) { detachCount++; attachCounted = false; }
-                root = null; circle = null; panel = null; params = null; bubbleRoot = null; bubbleParams = null;
+                // Root cũ rớt cửa sổ thật (quá grace attach): đi qua
+                // detach() để ẩn + gỡ cả root lẫn bubble và giữ
+                // orphan quét tiếp; null tham chiếu trực tiếp bỏ
+                // cửa sổ cũ còn sống thành icon/bubble thứ hai.
+                lastEnsureAction = "reattach_detached_root_via_detach";
+                detach();
                 attach(appContext);
                 return;
             }
@@ -750,6 +770,11 @@ public final class FloatingButton {
             .put("lastAttachError", lastAttachError)
             .put("attachCount", attachCount)
             .put("detachCount", detachCount)
+            .put("attachPending", attachPendingSinceMs > 0)
+            .put("orphanRootAttached", orphanRoot != null
+                    && orphanRoot.isAttachedToWindow())
+            .put("orphanBubbleAttached", orphanBubbleRoot != null
+                    && orphanBubbleRoot.isAttachedToWindow())
             .put("hideForCommandCount", hideForCommandCount)
             .put("captureHideDepth", captureHideDepth)
             .put("hiddenForCommand", hiddenForCommand)
@@ -3896,28 +3921,36 @@ public final class FloatingButton {
             }
         }, "floating-cancel").start();
     }
+    /** Gỡ một cửa sổ mồ côi; gỡ không hết thì ẩn hẳn (GONE+alpha 0)
+     *  để màn hình chỉ còn một icon/bubble, caller giữ tham chiếu
+     *  quét tiếp tới khi thật sự detached. */
+    private static void sweepOrphan(View orphan) {
+        if (orphan == null) return;
+        try {
+            orphan.setVisibility(View.GONE);
+            orphan.setAlpha(0f);
+        } catch (Throwable ignored) {}
+        try {
+            WindowManager ow = (WindowManager) orphan.getContext()
+                    .getSystemService(Context.WINDOW_SERVICE);
+            if (ow != null) ow.removeViewImmediate(orphan);
+        } catch (Throwable ignored) {}
+        if (orphan.isAttachedToWindow())
+            lastAttachError = "orphan_hidden_single_icon_guard";
+    }
     private static void attach(Context ctx) {
         appContext = ctx.getApplicationContext();
         if (root != null || !LocalAgent.enabled) return;
-        // Một icon chính duy nhất: root mồ côi còn attached thì gỡ
-        // trước; gỡ không hết thì KHÔNG tạo icon thứ hai.
-        if (orphanRoot != null) {
-            try {
-                WindowManager ow = (WindowManager) orphanRoot.getContext()
-                        .getSystemService(Context.WINDOW_SERVICE);
-                if (ow != null) ow.removeViewImmediate(orphanRoot);
-            } catch (Throwable ignored) {}
-            if (orphanRoot.isAttachedToWindow()) {
-                // Gỡ không hết: ẩn hẳn mồ côi rồi mới attach, màn
-                // hình chỉ còn MỘT icon dù cửa sổ cũ chưa chết.
-                try {
-                    orphanRoot.setVisibility(View.GONE);
-                    orphanRoot.setAlpha(0f);
-                } catch (Throwable ignored) {}
-                lastAttachError = "orphan_hidden_single_icon_guard";
-            }
+        // Một icon chính duy nhất: quét root/bubble mồ côi trước;
+        // gỡ không hết thì ẩn hẳn và GIỮ tham chiếu quét tiếp ở
+        // attach/ensure sau, không null bỏ cửa sổ cũ tự hiện lại.
+        sweepOrphan(orphanRoot);
+        if (orphanRoot != null && !orphanRoot.isAttachedToWindow())
             orphanRoot = null;
-        }
+        sweepOrphan(orphanBubbleRoot);
+        if (orphanBubbleRoot != null
+                && !orphanBubbleRoot.isAttachedToWindow())
+            orphanBubbleRoot = null;
         overlayPermission = Settings.canDrawOverlays(ctx);
         ControlAccessibilityService a11y = AppState.accessibility;
         // Đo thật HyperOS 29/12/2026: TYPE_APPLICATION_OVERLAY hiện ở
@@ -3933,9 +3966,11 @@ public final class FloatingButton {
         WindowManager wm = (WindowManager) base.getSystemService(Context.WINDOW_SERVICE);
         if (wm == null) { lastAttachError = "no_window_manager"; return; }
         // Gỡ bubble cũ còn sót từ attach trước (tham chiếu sắp bị ghi
-        // đè): một bubble duy nhất, không hộp thoại cũ chồng sau.
+        // đè): một bubble duy nhất, gỡ không hết giữ orphan quét tiếp.
         if (bubbleRoot != null) {
-            try { wm.removeView(bubbleRoot); } catch (Exception ignored) {}
+            sweepOrphan(bubbleRoot);
+            if (bubbleRoot.isAttachedToWindow())
+                orphanBubbleRoot = bubbleRoot;
             bubbleRoot = null; bubbleParams = null;
         }
 
@@ -4659,13 +4694,18 @@ public final class FloatingButton {
 
         root = container;
         attachOwner = a11y != null ? a11y : base;
+        attachPendingSinceMs = System.currentTimeMillis();
+        container.addOnAttachStateChangeListener(
+                new View.OnAttachStateChangeListener() {
+                    @Override public void onViewAttachedToWindow(View v) {
+                        if (root == v) attachPendingSinceMs = 0;
+                    }
+                    @Override public void onViewDetachedFromWindow(View v) {}
+                });
         try {
             container.setVisibility(View.VISIBLE);
             container.setAlpha(1f);
             wm.addView(container, params);
-            // Một bubble duy nhất: gỡ cửa sổ bubble cũ còn sót trước
-            // khi gắn bubble mới (reattach sau cài đè/rebind).
-            try { wm.removeView(bubbleRoot); } catch (Exception ignored) {}
             try { wm.addView(bubbleRoot, bubbleParams); } catch (Exception ignored) {}
             refreshSingleIcon();
             attachCount++; attachCounted = true;
@@ -4674,9 +4714,12 @@ public final class FloatingButton {
         } catch (Throwable e) {
             // AddView lỗi giữa chừng: gỡ container/bubble đã gắn một
             // phần, không để cửa sổ mồ côi thành icon thứ hai/crash.
-            try { wm.removeViewImmediate(container); } catch (Throwable ignored) {}
-            try { wm.removeViewImmediate(bubbleRoot); } catch (Throwable ignored) {}
+            sweepOrphan(container);
+            sweepOrphan(bubbleRoot);
             if (container.isAttachedToWindow()) orphanRoot = container;
+            if (bubbleRoot != null && bubbleRoot.isAttachedToWindow())
+                orphanBubbleRoot = bubbleRoot;
+            attachPendingSinceMs = 0;
             root = null; attachOwner = null;
             lastAttachError = e.getClass().getSimpleName() + ": " + e.getMessage();
             AppState.audit(ctx, "FLOATING_FAILED", lastAttachError);
@@ -5085,12 +5128,9 @@ public final class FloatingButton {
             // Bubble mồ côi (root đã null nhưng cửa sổ bubble còn):
             // gỡ luôn, không để hộp thoại cũ chồng sau bubble mới.
             if (bubbleRoot != null) {
-                try {
-                    WindowManager wm0 = (WindowManager) bubbleRoot
-                            .getContext().getSystemService(
-                                    Context.WINDOW_SERVICE);
-                    if (wm0 != null) wm0.removeView(bubbleRoot);
-                } catch (Exception ignored) {}
+                sweepOrphan(bubbleRoot);
+                if (bubbleRoot.isAttachedToWindow())
+                    orphanBubbleRoot = bubbleRoot;
                 bubbleRoot = null; bubbleParams = null;
                 detailBubble = null; bubbleScroll = null;
             }
@@ -5105,7 +5145,12 @@ public final class FloatingButton {
         }
         Context base = root.getContext();
         WindowManager wm = (WindowManager) base.getSystemService(Context.WINDOW_SERVICE);
-        try { if (wm != null && bubbleRoot != null) wm.removeView(bubbleRoot); } catch (Exception ignored) {}
+        if (bubbleRoot != null) {
+            sweepOrphan(bubbleRoot);
+            if (bubbleRoot.isAttachedToWindow())
+                orphanBubbleRoot = bubbleRoot;
+        }
+        attachPendingSinceMs = 0;
         // Detach/gắn lại icon không xóa chủ lane đang chạy; deadline của
         // từng token vẫn tự gỡ đúng chủ, gắn lại hiện đúng cờ còn lại.
         // Bounds/gap/side reset [-1]/-1/none, không stale sau detach.

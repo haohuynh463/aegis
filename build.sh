@@ -29,7 +29,7 @@ BUILD_STEP=0
 progress() { # step completed title
   BUILD_STEP="$1"
   python3 "$ROOT/aegis_progress.py" emit --agent Code-Main --state processing \
-    --title "$3" --detail "Build APK 0.9.116 (versionCode 140): $3" \
+    --title "$3" --detail "Build APK 0.9.117 (versionCode 141): $3" \
     --done-detail "Đã xong $2/6 bước build" \
     --next-detail "Bước build tiếp theo hoặc UI/Debug kiểm" \
     --step "$1" --total 6 --completed "$2" \
@@ -64,8 +64,8 @@ echo "[2/6] aapt2 link (manifest + resources -> APK khung + R.java)"
   --java "$WORK/gen" \
   --min-sdk-version 30 \
   --target-sdk-version 34 \
-  --version-code 140 \
-  --version-name "0.9.116" \
+  --version-code 141 \
+  --version-name "0.9.117" \
   -o "$WORK/unsigned.apk" \
   "$WORK/res-compiled/res.zip"
 
