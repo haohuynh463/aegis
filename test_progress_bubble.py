@@ -275,7 +275,7 @@ try:
     client_mod.relay_request = fake
     r = ap.emit("processing", "UI kiểm", "kiểm bubble", 2, 4, 1, "", "UI", next_detail="kiểm panel")
     check("emit payload canonical", r["ok"] and sent[-1][1] == "/local/progress"
-          and sent[-1][2]["agentVi"] == "UI-Panel"
+          and sent[-1][2]["agentVi"] == "UI-Emulator"
           and sent[-1][2]["stepCurrent"] == 2
           and sent[-1][2]["completedSteps"] == 1)
 
@@ -364,25 +364,25 @@ try:
         wt.start()
         _time.sleep(0.45)
         check("watch heartbeat phát lặp cùng bước", len(sent) >= 3
-              and all(s[2]["agentVi"] == "Code-Android" for s in sent))
+              and all(s[2]["agentVi"] == "Code-Main" for s in sent))
         assert ap.write_watch_state(sf, ap._watch_state_dict(
             agent="UI", state="processing", title="UI kiểm", detail="đang làm cụ thể", next_detail="bước tiếp",
             step=2, total=4, completed=1)) is None
         _time.sleep(0.35)
-        check("watch đổi pha qua state file", sent[-1][2]["agentVi"] == "UI-Panel"
+        check("watch đổi pha qua state file", sent[-1][2]["agentVi"] == "UI-Emulator"
               and sent[-1][2]["completedSteps"] == 1)
         pathlib.Path(sf).write_text("{hỏng json", encoding="utf-8")
         n0 = len(sent)
         _time.sleep(0.35)
         check("fault watch state hỏng giữ heartbeat state tốt",
               wt.is_alive() and len(sent) > n0
-              and sent[-1][2]["agentVi"] == "UI-Panel")
+              and sent[-1][2]["agentVi"] == "UI-Emulator")
         pathlib.Path(sf).write_text(json.dumps(
             {"agent": "Debug", "state": "processing", "title": "x",
              "step": 9, "total": 4, "completed": 0}), encoding="utf-8")
         _time.sleep(0.35)
         check("fault watch state Bước 9/4 không phát, giữ UI",
-              wt.is_alive() and sent[-1][2]["agentVi"] == "UI-Panel"
+              wt.is_alive() and sent[-1][2]["agentVi"] == "UI-Emulator"
               and all(s[2]["stepCurrent"] <= 4 for s in sent))
         assert ap.write_watch_state(sf, ap._watch_state_dict(
             agent="Lead", state="done", title="Xong toàn luồng",
@@ -506,7 +506,7 @@ with tempfile.TemporaryDirectory() as td:
         sidecar = json.loads(pathlib.Path(sf + ".watch.json")
                              .read_text(encoding="utf-8"))
         check("CLI watch heartbeat sidecar emits>=3",
-              sidecar["emits"] >= 3 and sidecar["agent"] == "Code-Android")
+              sidecar["emits"] >= 3 and sidecar["agent"] == "Code-Main")
         out = subprocess.run(
             [sys.executable, str(ROOT / "aegis_progress.py"), "watch-stop",
              "--state-file", sf],
@@ -655,7 +655,7 @@ with _tf.TemporaryDirectory() as _td:
         _tm.sleep(0.22)
         check(f"fault watch state hỏng {str(_bad)[:28]} giữ Code",
               _wt.is_alive() and len(_emits) > _n0
-              and _emits[-1][0] == "Code-Android")
+              and _emits[-1][0] == "Code-Main")
     assert _ap2.write_watch_state(
         _sf, _ap2._watch_state_dict(stop=True)) is None
     _wt.join(timeout=3)
@@ -675,7 +675,7 @@ check("1 smallOp trùng không bubble/journal lại",
       "key.equals(lastSmallOpKey)" in _java["FloatingButton"]
       and "terminalState && s.equals(state)" in _java["FloatingButton"]
       and "mainKey.equals(lastMainJournalKey)" in _java["FloatingButton"])
-# UI-Icon FAIL 0.9.114: điểm ép trong code thật, không mô hình chép tay.
+# UI-Device FAIL 0.9.114: điểm ép trong code thật, không mô hình chép tay.
 _fb = _java["FloatingButton"]
 _al = _java["AegisLogic"]
 check("1b smallOp cũ xóa khi terminal, bubble chỉ mới hơn pha hiện",
