@@ -940,43 +940,63 @@ final class AegisLogic {
         String m = safe(mode).trim().toLowerCase(java.util.Locale.ROOT);
         return "on".equals(m) || "off".equals(m) || "toggle".equals(m);
     }
-    private static String foldVi(String s) {
+    /** BUG-GATEC-NEG-02: chuẩn hoá trước mọi so khớp phủ định:
+     *  NFKC (fullwidth ｄｏｎ＇ｔ/？ -> don't/?), gỡ zero-width
+     *  chèn giữa chữ (do\u200bn't, nev\u200ber), gộp dấu nháy
+     *  cong về ', và n't -> " not" (don't -> do not, shouldn't
+     *  -> should not, can't -> ca not) để token "not" bắt hết. */
+    private static String cleanRaw(String s) {
         String n = java.text.Normalizer.normalize(
-                s == null ? "" : s, java.text.Normalizer.Form.NFD)
+                s == null ? "" : s, java.text.Normalizer.Form.NFKC)
+                .replaceAll("[\\u200B-\\u200D\\uFEFF\\u2060\\u00AD"
+                        + "\\u034F\\u061C\\u180E]", "")
+                .replaceAll("[\\u2018\\u2019\\u02BC\\u0060\\u00B4]", "'");
+        return n.toLowerCase(java.util.Locale.ROOT)
+                .replace("n't", " not");
+    }
+    private static String foldVi(String s) {
+        String n = java.text.Normalizer.normalize(cleanRaw(s),
+                java.text.Normalizer.Form.NFD)
                 .replaceAll("\\p{M}+", "")
                 .replace('đ', 'd').replace('Đ', 'D');
         // "Wi-Fi" fold thành "wi fi": gộp lại wifi để khớp đích.
-        return n.toLowerCase(java.util.Locale.ROOT)
-                .replaceAll("[^a-z0-9]+", " ").trim()
+        return n.replaceAll("[^a-z0-9]+", " ").trim()
                 .replaceAll("\\s+", " ").replace("wi fi", "wifi");
     }
     /** Câu hỏi/kiểm tra/phủ định chung: có là không chạm máy.
      *  Gate C P1: "Chớ/Tránh bật", don't/do not/never/should I,
      *  dấu hỏi fullwidth ？ đều phủ định/câu hỏi. "cho" fold từ
      *  "chớ" chỉ phủ định khi đứng trước động từ và không phải
-     *  "cho tôi/mình/phép": "bật ... cho tôi" vẫn là lệnh thật. */
+     *  "cho tôi/mình/phép": "bật ... cho tôi" vẫn là lệnh thật.
+     *  BUG-GATEC-NEG-02: no/nope và shall I/can I/may I/is it ok
+     *  cũng không chạm; "can you enable ..." là lệnh nhờ việc,
+     *  vẫn chạy (chỉ chặn can/may/shall + I, không chặn can you). */
     private static boolean questionCheckOrNegated(String raw, String f) {
-        if (raw != null && (raw.contains("?") || raw.contains("？")
-                || raw.contains("؟") || raw.contains("‽")))
+        String cleaned = cleanRaw(raw);
+        if (cleaned.contains("?") || cleaned.contains("؟")
+                || cleaned.contains("‽"))
             return true;
         // "chớ" có dấu là phủ định bất kể vị trí; fold mất dấu nên
-        // phải soi raw (NFC gộp dạng tổ hợp) trước khi fold.
-        String nfc = java.text.Normalizer.normalize(
-                raw == null ? "" : raw, java.text.Normalizer.Form.NFC)
-                .toLowerCase(java.util.Locale.ROOT);
+        // phải soi raw đã clean (NFKC/zero-width, NFC gộp tổ hợp).
+        String nfc = java.text.Normalizer.normalize(cleaned,
+                java.text.Normalizer.Form.NFC);
         for (String t : nfc.split("[^\\p{L}]+"))
             if ("chớ".equals(t)) return true;
         String p = " " + f + " ";
         String[] phrases = {" kiem tra ", " trang thai ", " the nao ",
             " la gi ", " o dau ", " hay khong ", " duoc khong ",
             " co phai ", " phai khong ", " vi sao ", " tai sao ",
-            " theo doi ", " bat dau ", " co nen ", " should i "};
+            " theo doi ", " bat dau ", " co nen ", " should i ",
+            " shall i ", " can i ", " may i ", " is it ok ",
+            " is it okay "};
         for (String ph : phrases) if (p.contains(ph)) return true;
         String[] tokens = {"dung", "khong", "chua", "khoan", "cam",
             "ngung", "dang", "xem", "hoi", "sao", "tranh",
-            // don't -> "don t"; do not/never/should I enable.
+            // n't đã chuẩn hoá thành "not"; dạng không nháy giữ lại.
             "don", "dont", "not", "never", "should", "cannot",
-            "cant", "wont", "isnt", "arent", "doesnt"};
+            "cant", "wont", "isnt", "arent", "doesnt", "shouldnt",
+            "couldnt", "wouldnt", "didnt", "hasnt", "havent",
+            "no", "nope"};
         String[] words = f.split(" ");
         for (String t : words)
             for (String bad : tokens) if (bad.equals(t)) return true;

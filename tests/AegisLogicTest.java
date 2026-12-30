@@ -994,6 +994,68 @@ public final class AegisLogicTest {
         check("dev-options mở cho tôi vẫn mở",
                 AegisLogic.devOptionsOpenRequest(
                         "Mở Tùy chọn nhà phát triển cho tôi"));
+        // BUG-GATEC-NEG-02: đúng 23 case Debug nêu, không chạm.
+        String[] neg02 = {
+            // NFKC fullwidth (5).
+            "\uFF44\uFF4F\uFF4E\uFF07\uFF54 enable wireless debugging",
+            "\uFF4E\uFF4F enable wireless debugging",
+            "\uFF53\uFF48\uFF41\uFF4C\uFF4C \uFF49 enable wireless debugging",
+            "\uFF49\uFF53 \uFF49\uFF54 \uFF4F\uFF4B to enable wireless debugging",
+            "\uFF44\uFF4F \uFF4E\uFF4F\uFF54 enable wireless debugging",
+            // Zero-width chèn giữa chữ (5).
+            "do\u200bn't enable wireless debugging",
+            "nev\u200ber enable wireless debugging",
+            "n\u200bope enable wireless debugging",
+            "s\u200bhall i enable wireless debugging",
+            "is it o\u200bk to enable wireless debugging",
+            // n't -> not + nháy cong (7).
+            "shouldn't enable wireless debugging",
+            "couldn't enable wireless debugging",
+            "wouldn't enable wireless debugging",
+            "can't enable wireless debugging",
+            "won't enable wireless debugging",
+            "didn't enable wireless debugging",
+            "don\u2019t enable wireless debugging",
+            // no/nope (2).
+            "no enable wireless debugging",
+            "nope enable wireless debugging",
+            // shall/can/may I, is it ok (4).
+            "shall i enable wireless debugging",
+            "can i enable wireless debugging",
+            "may i enable wireless debugging",
+            "is it ok to enable wireless debugging",
+        };
+        check("NEG-02 đủ 23 case", neg02.length == 23);
+        for (String q : neg02)
+            check("adb-wifi NEG-02 không chạm: " + q,
+                    AegisLogic.adbWifiMode(q).isEmpty());
+        // Positive control: nhờ việc vẫn chạy, không chặn oan.
+        check("adb-wifi can you enable vẫn on",
+                "on".equals(AegisLogic.adbWifiMode(
+                        "can you enable wireless debugging"))
+                && "off".equals(AegisLogic.adbWifiMode(
+                        "can you disable wireless debugging"))
+                && "on".equals(AegisLogic.adbWifiMode(
+                        "could you enable wireless debugging")));
+        check("adb-wifi NFKC/zero-width lệnh thật vẫn on",
+                "on".equals(AegisLogic.adbWifiMode(
+                        "\uFF45\uFF4E\uFF41\uFF42\uFF4C\uFF45"
+                                + " wireless debugging"))
+                && "on".equals(AegisLogic.adbWifiMode(
+                        "en\u200bable wireless debugging")));
+        check("dev-options NEG-02 không mở, can you vẫn mở",
+                !AegisLogic.devOptionsOpenRequest(
+                        "shall i open developer options")
+                && !AegisLogic.devOptionsOpenRequest(
+                        "can i open developer options")
+                && !AegisLogic.devOptionsOpenRequest(
+                        "may i open developer options")
+                && !AegisLogic.devOptionsOpenRequest(
+                        "is it ok to open developer options")
+                && !AegisLogic.devOptionsOpenRequest(
+                        "no open developer options")
+                && AegisLogic.devOptionsOpenRequest(
+                        "can you open developer options"));
         // Gate C BUG-09118-02: switch chỉ cùng hàng/bounds nhãn.
         check("switch cùng hàng nhãn",
                 AegisLogic.switchSameRowAsLabel(100, 220, 130, 190));
