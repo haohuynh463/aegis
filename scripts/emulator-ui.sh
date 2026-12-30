@@ -324,7 +324,10 @@ def dump_xml(name):
                    timeout=30, check=False, capture_output=True)
     subprocess.run(["adb","pull","/sdcard/window_dump.xml",f"{OUT}/{name}.xml"],
                    timeout=30, check=False, capture_output=True)
-    return open(f"{OUT}/{name}.xml",encoding="utf-8",errors="ignore").read()
+    try:
+        return open(f"{OUT}/{name}.xml",encoding="utf-8",errors="ignore").read()
+    except FileNotFoundError:
+        return ""
 def tap_text(name,label,deadline=60):
     import re as _re
     end=time.time()+deadline
@@ -342,6 +345,10 @@ def assert_alive():
     r=subprocess.run(["adb","shell","pidof","vn.hao.phonecontrol"],
                      timeout=30,capture_output=True,text=True)
     assert r.stdout.strip(), "process chết sau tắt/bật (crash)"
+b = floating(st).get("cancelButtonBounds") or []
+if len(b) == 4 and b[0] >= 0:
+    tap((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
+    time.sleep(2)
 for cycle in (1,2):
     subprocess.run(["adb","shell","am","start","-n",
                     "vn.hao.phonecontrol/.MainActivity"],
