@@ -120,7 +120,7 @@ public class RelayClient {
     }
 
     private void setState(boolean connected, String state) {
-        AppState.relayConnected = connected;
+        AppState.setRelayConnected(connected);
         AppState.relayState = state;
         if (onStateChange != null) {
             try { onStateChange.run(); } catch (Exception ignored) {}
@@ -178,6 +178,32 @@ public class RelayClient {
         }
     }
 
+    private boolean allowMobileData() {
+        try {
+            return ctx.getSharedPreferences("phone_control",
+                    Context.MODE_PRIVATE)
+                    .getBoolean("allow_mobile_data", false);
+        } catch (Throwable e) { return false; }
+    }
+    private boolean cellularOnly() {
+        try {
+            android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager) ctx.getSystemService(
+                            Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            android.net.Network n = cm.getActiveNetwork();
+            if (n == null) return false;
+            android.net.NetworkCapabilities caps =
+                    cm.getNetworkCapabilities(n);
+            return caps != null
+                    && caps.hasTransport(
+                            android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+                    && !caps.hasTransport(
+                            android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                    && !caps.hasTransport(
+                            android.net.NetworkCapabilities.TRANSPORT_ETHERNET);
+        } catch (Throwable e) { return false; }
+    }
     private void loop() {
         long backoff = BACKOFF_MIN_MS;
         while (running && AppState.sessionActive) {
@@ -186,6 +212,14 @@ public class RelayClient {
                     || cfg.optString("secret").isEmpty()) {
                 setState(false, "chưa cấu hình relay");
                 sleepQuiet(30_000L);
+                continue;
+            }
+            // Dữ liệu di động: chỉ dùng khi Hào cho phép trong cài
+            // đặt (allow_mobile_data, mặc định tắt); chưa cho phép
+            // thì chờ Wi-Fi, không tự bật/không tự nối qua 4G.
+            if (cellularOnly() && !allowMobileData()) {
+                setState(false, "chờ Wi-Fi (chưa cho phép dữ liệu di động)");
+                sleepQuiet(15_000L);
                 continue;
             }
             try {
