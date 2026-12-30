@@ -51,6 +51,9 @@ check("bounds:icon-tu-locationOnScreen",
       "mainVisualBoundsNow không suy từ params.x/y (lệch 48px khi expanded)")
 
 # Số học evidence (cố định, chứng minh công thức dịch đúng):
+if not (ROOT / "evidence-0.9.112/status-tap1b.json").exists():
+    print("SKIP evidence-0.9.112 not in public repo (private device evidence)")
+    raise SystemExit(0)
 tap1b = json.loads((ROOT / "evidence-0.9.112/status-tap1b.json").read_text())
 conf = json.loads((ROOT / "evidence-0.9.112/status-confirm.json").read_text())
 
