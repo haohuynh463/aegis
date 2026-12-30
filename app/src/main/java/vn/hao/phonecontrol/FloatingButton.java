@@ -61,6 +61,11 @@ public final class FloatingButton {
     private static volatile String dockSide = "right";
     private static volatile int savedIconY = -1;
     private static volatile boolean bubbleAutoHidden = false;
+    // Ẩn chủ động (panel/kéo/idle/confirmation) tách khỏi tự ẩn
+    // hết cửa sổ: intent/probe chỉ bị chặn bởi userHidden, fade
+    // end-action đặt autoHidden không giết ý định đang hiện
+    // (emulator FAIL 05-done PR#6).
+    private static volatile boolean bubbleUserHidden = false;
     private static volatile long bubbleShownAtMs = 0;
     private static volatile long bubbleHideAtMs = 0;
     private static volatile long bubbleGeneration = 0;
@@ -459,6 +464,9 @@ public final class FloatingButton {
                     lastHeartbeatRestoreMs = now;
                     restoreIconVisibility(appContext);
                 }
+                // done giữ 4,5s: probe bubble mỗi nhịp 1 giây,
+                // bubble rớt giữa done tự sửa không chờ pha kế.
+                if ("done".equals(state)) probeBubbleWindow();
                 main.postDelayed(this, AegisLogic
                         .heartbeatIntervalMs(false, false, state));
                 return;
@@ -906,6 +914,9 @@ public final class FloatingButton {
             .put("bubbleSide", "right".equals(dockSide) ? "left_of_icon" : "right_of_icon")
             .put("bubbleArrowDirection", "right".equals(dockSide) ? "right" : "left")
             .put("bubbleAutoHidden", bubbleAutoHidden)
+            .put("bubbleUserHidden", bubbleUserHidden)
+            .put("bubbleIntentId", bubbleIntentId)
+            .put("bubbleGeneration", bubbleGeneration)
             .put("bubbleRootAttached", bubbleRoot != null
                     && bubbleRoot.isAttachedToWindow())
             .put("bubbleRootVisibility", bubbleRoot == null ? -1
@@ -2690,7 +2701,11 @@ public final class FloatingButton {
                 // Chỉ hiện bubble khi đổi pha/bước thật hoặc terminal;
                 // heartbeat trùng không hiện lại, bubble tự ẩn 3,5s
                 // (done giữ bubble 4,5s cùng icon).
-                showDetailBubbleBriefly();
+                // Duration theo stateName capture của pha này,
+                // không theo state global có thể đã đổi trước
+                // khi runnable chạy (done 4,5s không rút 3,5s).
+                showDetailBubbleBriefly(AegisLogic
+                        .bubbleShowMsForState(stateName));
             } else updateDetailBubble();
             updateCancelVisibility();
             if (AegisLogic.heartbeatRuns(isAnimatedState(stateName),
@@ -2796,7 +2811,7 @@ public final class FloatingButton {
      *  chỉ sửa khi ý định này còn, không hồi sinh bubble đã hết. */
     private static boolean bubbleIntentVisible(long now) {
         return !expanded && !iconDragging && !hiddenForCommand
-                && !bubbleAutoHidden && bubbleShownAtMs > 0
+                && !bubbleUserHidden && bubbleShownAtMs > 0
                 && now - bubbleShownAtMs < bubbleShowMs
                 && root != null
                 && root.getVisibility() == View.VISIBLE;
@@ -2808,7 +2823,7 @@ public final class FloatingButton {
         return bubbleDetachIntentAtMs > 0
                 && now - bubbleDetachIntentAtMs < 10000
                 && !expanded && !iconDragging && !hiddenForCommand
-                && !bubbleAutoHidden;
+                && !bubbleUserHidden;
     }
     private static void scheduleBubbleFade(final long gen) {
         main.postDelayed(() -> {
@@ -2831,7 +2846,10 @@ public final class FloatingButton {
      *  hẹn lại theo generation mới; intent giữ nguyên nên
      *  self-heal vẫn tối đa 1 lần cho ý định hiện này. */
     private static void extendBubbleWindow() {
-        bubbleAutoHidden = false;
+        // Generation++ TRƯỚC cancel: cancel kích withEndAction
+        // của fade cũ, gen cũ không còn khớp nên không đặt
+        // autoHidden=true đè cửa sổ vừa gia hạn (05-done).
+        final long gen = ++bubbleGeneration;
         bubbleDetachIntentAtMs = 0;
         bubbleShownAtMs = System.currentTimeMillis();
         bubbleHideAtMs = bubbleShownAtMs + bubbleShowMs;
@@ -2839,7 +2857,8 @@ public final class FloatingButton {
             bubbleRoot.animate().cancel();
             bubbleRoot.setAlpha(1f);
         }
-        scheduleBubbleFade(++bubbleGeneration);
+        bubbleAutoHidden = false;
+        scheduleBubbleFade(gen);
     }
     private static void auditBubble(String action) {
         lastBubbleSelfHealAction = action;
@@ -2947,6 +2966,10 @@ public final class FloatingButton {
      *  chờ hết cửa sổ 3,5-4,5 giây (chờ 30 giây vẫn không tự lành
      *  là FAIL Debug-Emulator 0.9.117). */
     private static void scheduleBubbleSelfHeal(final long intentId) {
+        scheduleBubbleSelfHeal(intentId, 1000);
+    }
+    private static void scheduleBubbleSelfHeal(final long intentId,
+            long delayMs) {
         main.postDelayed(() -> {
             synchronized (FloatingButton.class) {
                 if (intentId != bubbleIntentId
@@ -2957,16 +2980,30 @@ public final class FloatingButton {
                 if (viewReallyVisible(bubbleRoot, false)) return;
                 if (bubbleAttachPendingSinceMs > 0
                         && now - bubbleAttachPendingSinceMs < 1000
-                        && lastBubbleAttachError.isEmpty()) return;
-                bubbleHealedIntentId = intentId;
-                bubbleSelfHealCount++;
+                        && lastBubbleAttachError.isEmpty()) {
+                    // Grace attach chưa hết: hẹn lại +500ms thay
+                    // return mất lượt self-heal duy nhất của
+                    // intent; chưa mark healed khi chưa repair.
+                    scheduleBubbleSelfHeal(intentId, 500);
+                    return;
+                }
                 lastBubbleRepairAttemptMs = now;
-                repairBubbleWindow("self_heal");
+                String action = repairBubbleWindow("self_heal");
+                // Chỉ mark healed/đếm khi repair thật sự sửa
+                // (readd/relayout/remove_readd); lỗi/no_bubble/
+                // no_wm giữ intent để probe/heartbeat thử tiếp.
+                if (!action.contains("failed")
+                        && !action.contains("no_bubble")
+                        && !action.contains("no_wm")) {
+                    bubbleHealedIntentId = intentId;
+                    bubbleSelfHealCount++;
+                }
             }
-        }, 1000);
+        }, delayMs);
     }
     private static void showDetailBubbleBriefly(long showMs) {
         if (expanded || iconDragging) { hideDetailBubbleNow(); return; }
+        bubbleUserHidden = false;
         bubbleAutoHidden = false;
         bubbleDetachIntentAtMs = 0;
         bubbleShowMs = Math.max(0L, showMs);
@@ -2987,6 +3024,7 @@ public final class FloatingButton {
     }
     private static void hideDetailBubbleNow() {
         bubbleGeneration++;
+        bubbleUserHidden = true;
         bubbleAutoHidden = true;
         bubbleDetachIntentAtMs = 0;
         // Ẩn ngay giữa fade: hủy animator + alpha về 1, lần hiện

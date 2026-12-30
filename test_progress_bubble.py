@@ -260,6 +260,45 @@ check("position bubble idempotent không churn khi không đổi",
       < _pos.index("wm.updateViewLayout(bubbleRoot, bubbleParams)")
       and "catch (Exception ignored) {}" not in _pos
       and "lastBubbleAttachError" in _pos)
+# Regression PR#6 emulator FAIL 05-done (Debug-Emulator):
+_ext = FB[FB.index("private static void extendBubbleWindow()"):]
+_ext = _ext[:_ext.index("private static void auditBubble")]
+check("extend gen++ trước cancel, autoHidden=false sau cancel",
+      _ext.index("++bubbleGeneration")
+      < _ext.index("bubbleRoot.animate().cancel()")
+      < _ext.index("bubbleAutoHidden = false"))
+_intent = FB[FB.index("private static boolean bubbleIntentVisible"):]
+_intent = _intent[:_intent.index("private static void scheduleBubbleFade")]
+check("intent/detachIntent chặn userHidden không autoHidden",
+      _intent.count("!bubbleUserHidden") == 2
+      and "!bubbleAutoHidden" not in _intent
+      and "!expanded" in _intent and "!iconDragging" in _intent
+      and "!hiddenForCommand" in _intent
+      and "now - bubbleShownAtMs < bubbleShowMs" in _intent)
+_hide = FB[FB.index("private static void hideDetailBubbleNow()"):]
+_hide = _hide[:_hide.index("private static void updateDetailBubble")]
+check("hide đặt userHidden, show xóa userHidden",
+      "bubbleUserHidden = true" in _hide
+      and "bubbleUserHidden = false" in _show)
+_hb = FB[FB.index("private static final Runnable heartbeat"):]
+_hb = _hb[:_hb.index("private FloatingButton()")]
+check("heartbeat done probe bubble nhịp 1s",
+      'if ("done".equals(state)) probeBubbleWindow();' in _hb)
+_heal = FB[FB.index("private static void scheduleBubbleSelfHeal(final long intentId)"):]
+_heal = _heal[:_heal.index("private static void showDetailBubbleBriefly(long showMs)")]
+check("self-heal grace hẹn lại 500ms, healed chỉ khi repair thật",
+      "scheduleBubbleSelfHeal(intentId, 500)" in _heal
+      and _heal.index("scheduleBubbleSelfHeal(intentId, 500)")
+      < _heal.index("bubbleHealedIntentId = intentId")
+      and 'String action = repairBubbleWindow("self_heal")' in _heal
+      and _heal.index('repairBubbleWindow("self_heal")')
+      < _heal.index("bubbleHealedIntentId = intentId"))
+check("applyPhase duration theo stateName capture",
+      "bubbleShowMsForState(stateName)" in FB)
+check("statusJson bubble intent/generation/userHidden",
+      '.put("bubbleIntentId", bubbleIntentId)' in FB
+      and '.put("bubbleGeneration", bubbleGeneration)' in FB
+      and '.put("bubbleUserHidden", bubbleUserHidden)' in FB)
 check("addView bubble attach không nuốt lỗi",
       "try { wm.addView(bubbleRoot, bubbleParams); } catch (Exception ignored) {}"
       not in FB
