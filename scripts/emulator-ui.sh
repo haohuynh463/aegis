@@ -204,7 +204,10 @@ def wait_for(name, pred, deadline_s=60):
                    fl.get("bubbleRootVisibility"),
                    fl.get("bubbleRootWidth"), fl.get("bubbleRootHeight"),
                    fl.get("bubbleGlobalVisible"),
-                   fl.get("bubbleRootAlpha"))
+                   fl.get("bubbleRootAlpha"),
+                   fl.get("bubbleParamsX"), fl.get("bubbleParamsY"),
+                   fl.get("bubbleLocationOnScreen"),
+                   fl.get("bubbleGlobalRect"))
             if not seen or seen[-1][1] != key:
                 seen.append((round(t0, 3), key,
                              round(time.time() - t0, 3)))
@@ -212,7 +215,9 @@ def wait_for(name, pred, deadline_s=60):
                       f"bubble={key[2]} autoHidden={key[3]} "
                       f"attach={key[4]} rootVis={key[5]} "
                       f"rootWH={key[6]}x{key[7]} global={key[8]} "
-                      f"alpha={key[9]} status_s={seen[-1][2]}",
+                      f"alpha={key[9]} params={key[10]},{key[11]} "
+                      f"loc={key[12]} rect={key[13]} "
+                      f"status_s={seen[-1][2]}",
                       flush=True)
             if pred(last):
                 return last

@@ -57,6 +57,7 @@ public final class FloatingButton {
     private static View panelDivider;
     private static FrameLayout inputRowView;
     private static WindowManager.LayoutParams bubbleParams;
+    private static String bubbleChildrenDockSide = "";
     private static volatile String dockSide = "right";
     private static volatile int savedIconY = -1;
     private static volatile boolean bubbleAutoHidden = false;
@@ -760,6 +761,19 @@ public final class FloatingButton {
         return a.put(r.left + dx).put(r.top + dy)
                 .put(r.right + dx).put(r.bottom + dy);
     }
+    private static org.json.JSONArray bubbleLocationJson() {
+        org.json.JSONArray a = new org.json.JSONArray();
+        if (bubbleRoot == null) return a.put(-1).put(-1);
+        int[] loc = new int[2];
+        bubbleRoot.getLocationOnScreen(loc);
+        return a.put(loc[0]).put(loc[1]);
+    }
+    private static org.json.JSONArray bubbleGlobalRectJson() {
+        org.json.JSONArray a = new org.json.JSONArray();
+        android.graphics.Rect r = globalVisibleRect(bubbleRoot);
+        if (r == null) return a.put(-1).put(-1).put(-1).put(-1);
+        return a.put(r.left).put(r.top).put(r.right).put(r.bottom);
+    }
     public static JSONObject statusJson() throws Exception {
         long now = System.currentTimeMillis();
         int[] loc = new int[2];
@@ -892,6 +906,10 @@ public final class FloatingButton {
             .put("bubbleShowMs", bubbleShowMs)
             .put("bubbleParamsX", bubbleParams == null ? -1 : bubbleParams.x)
             .put("bubbleParamsY", bubbleParams == null ? -1 : bubbleParams.y)
+            .put("bubbleParamsWidth", bubbleParams == null ? -1 : bubbleParams.width)
+            .put("bubbleParamsHeight", bubbleParams == null ? -1 : bubbleParams.height)
+            .put("bubbleLocationOnScreen", bubbleLocationJson())
+            .put("bubbleGlobalRect", bubbleGlobalRectJson())
             .put("bubbleAutoHidePolicy", "never_pinned_show_on_phase_change_or_single_tap_auto_hide_3500ms_done_4500ms_fade_600ms_double_tap_panel_hides_immediately_drag_never_shows")
             .put("bubbleScrollsToMeta", true)
             .put("autoIdleBlockedByPhaseOrPhoneOp",
@@ -3050,21 +3068,35 @@ public final class FloatingButton {
         bubbleParams.y = Math.max(dp(base, 4), Math.min(
                 params.y + dp(base, 32) - bubbleH / 2,
                 Math.max(dp(base, 4), screenH - bubbleH - dp(base, 4))));
-        // Thứ tự con trong cửa sổ hộp thoại đổi theo phía dock.
-        bubbleRoot.removeAllViews();
+        // Thứ tự con chỉ đổi khi dock đổi phía. Remove/add lại
+        // mỗi lần hiện bubble làm cửa sổ relayout/churn: pha done
+        // từng rootWH=218x132 VISIBLE alpha 1 nhưng
+        // getGlobalVisibleRect rỗng suốt 4,5 giây (emulator
+        // 30/12/2026, một run xanh một run đỏ cùng head).
         View bubbleBody = bubbleScroll != null ? bubbleScroll : detailBubble;
         LinearLayout.LayoutParams bubbleLp = new LinearLayout.LayoutParams(
                 bubbleContentW, bubbleH);
         LinearLayout.LayoutParams arrowLp = new LinearLayout.LayoutParams(dp(base,22),
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        if ("right".equals(dockSide)) {
-            bubbleRoot.addView(bubbleBody, bubbleLp);
-            bubbleRoot.addView(bubbleArrow, arrowLp);
+        if (!dockSide.equals(bubbleChildrenDockSide)
+                || bubbleBody.getParent() != bubbleRoot
+                || bubbleArrow.getParent() != bubbleRoot) {
+            bubbleRoot.removeAllViews();
+            if ("right".equals(dockSide)) {
+                bubbleRoot.addView(bubbleBody, bubbleLp);
+                bubbleRoot.addView(bubbleArrow, arrowLp);
+            } else {
+                bubbleRoot.addView(bubbleArrow, arrowLp);
+                bubbleRoot.addView(bubbleBody, bubbleLp);
+            }
+            bubbleChildrenDockSide = dockSide;
         } else {
-            bubbleRoot.addView(bubbleArrow, arrowLp);
-            bubbleRoot.addView(bubbleBody, bubbleLp);
+            bubbleBody.setLayoutParams(bubbleLp);
+            bubbleArrow.setLayoutParams(arrowLp);
         }
         try { wm.updateViewLayout(bubbleRoot, bubbleParams); } catch (Exception ignored) {}
+        bubbleRoot.requestLayout();
+        bubbleRoot.invalidate();
         final android.widget.ScrollView scroll = bubbleScroll;
         if (scroll != null) {
             final boolean overflow = naturalH > bubbleH;
@@ -4028,7 +4060,7 @@ public final class FloatingButton {
             sweepOrphan(bubbleRoot);
             if (bubbleRoot.isAttachedToWindow())
                 orphanBubbleRoot = bubbleRoot;
-            bubbleRoot = null; bubbleParams = null;
+            bubbleRoot = null; bubbleParams = null; bubbleChildrenDockSide = "";
         }
 
         try { dockSide = base.getSharedPreferences("floating", Context.MODE_PRIVATE)
@@ -5207,7 +5239,7 @@ public final class FloatingButton {
                 sweepOrphan(bubbleRoot);
                 if (bubbleRoot.isAttachedToWindow())
                     orphanBubbleRoot = bubbleRoot;
-                bubbleRoot = null; bubbleParams = null;
+                bubbleRoot = null; bubbleParams = null; bubbleChildrenDockSide = "";
                 detailBubble = null; bubbleScroll = null;
             }
             // Root đã null nhưng view con còn stale: null CẢ HAI nút
