@@ -573,6 +573,12 @@ check("36 thẻ xác nhận dọn APK: hàng đợi bền, 3 lựa chọn, chờ
       and 'choiceRow' in _src('FloatingButton.java')
       and 'needs_confirmation' in _src('ConfirmCardQueue.java'))
 
+check("37 bubble nguyên tử: title/detail/agent/%/giây một event, "
+      "không Xong thao tác nhỏ, smallOp stale 15s tự xóa",
+      'Xong thao tác nhỏ' not in _src('FloatingButton.java')
+      and 'Nguyên tử một event' in _src('FloatingButton.java')
+      and 'smallOpAtMs > 15000' in _src('FloatingButton.java'))
+
 print(f"\n{'ALL' if not failed else 'SOME'} FAULT DEVICE 0.9.112: "
       f"{len(passed)} PASS, {len(failed)} FAIL (no device touched)")
 for f in failed:
