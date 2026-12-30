@@ -257,7 +257,7 @@ dbg = [a for a in agents if a["agent"] == "Debug-Device"][0]
 assert dbg["active"] is True, f"Debug-Device phải active: {dbg}"
 
 # Mở panel bằng chạm đúp icon thật (bounds từ statusJson).
-bounds = floating(st).get("mainVisualBounds") or []
+bounds = floating(st).get("mainIconVisualBounds") or []
 assert len(bounds) == 4 and bounds[0] >= 0, f"icon bounds sai: {bounds}"
 cx, cy = (bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2
 for attempt in range(3):
