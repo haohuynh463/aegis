@@ -25,6 +25,8 @@ public final class PlaybookEngine {
     private static final String KEY_BOOKS = "playbooks_json_v1";
     private static final String KEY_PENDING = "pending_lead_request";
     private static final String KEY_CONFIRM = "pending_confirm_request";
+    private static final String KEY_DRAFTS = "playbook_drafts_v1";
+    private static final String KEY_REPEAT = "playbook_repeat_counts_v1";
     private static volatile boolean confirmClaimed = false;
     private PlaybookEngine() {}
     // Hủy yêu cầu (Hào chốt 29/12/2026): một yêu cầu đang hoạt động tại
@@ -168,6 +170,44 @@ public final class PlaybookEngine {
             "Set a one-time alarm at the hour/minute parsed from the Vietnamese request. "
                 + "Parameterized: any time, relative minutes supported. Verify next alarm clock.",
             new JSONArray().put(step("set_alarm").put("onFail","escalate_cloud"))));
+        // Tác vụ hệ thống lặp lại (30/12/2026): mở Tùy chọn nhà
+        // phát triển + Gỡ lỗi Wi-Fi tham số on/off/toggle, kiểm
+        // chứng trạng thái thật trước/sau, đúng rồi không chạm.
+        a.put(book("open-dev-options",
+            new String[]{"Mở Tùy chọn nhà phát triển",
+                "mo tuy chon nha phat trien","Vào Tùy chọn nhà phát triển"},
+            "Open Developer options and verify the Settings developer "
+                + "screen is foreground via accessibility. The floating "
+                + "icon may be system-hidden there; report that real "
+                + "state, do not bypass it.",
+            new JSONArray().put(step("open_dev_options")
+                .put("timeoutMs", 10000))));
+        a.put(book("adb-wifi-on",
+            new String[]{"Bật Gỡ lỗi Wi-Fi","bat go loi wifi",
+                "Bật Gỡ lỗi không dây"},
+            "Turn Wireless debugging ON (mode=on). Read "
+                + "adb_wifi_enabled first; if already on, do not touch "
+                + "anything; otherwise toggle the real switch in "
+                + "Developer options and read back to verify. Never "
+                + "enable while banking mode or Aegis OFF.",
+            new JSONArray().put(step("set_adb_wifi").put("mode", "on")
+                .put("timeoutMs", 15000))));
+        a.put(book("adb-wifi-off",
+            new String[]{"Tắt Gỡ lỗi Wi-Fi","tat go loi wifi",
+                "Tắt Gỡ lỗi không dây"},
+            "Turn Wireless debugging OFF (mode=off) with the same "
+                + "read-before/read-after verification; already off "
+                + "means no touch.",
+            new JSONArray().put(step("set_adb_wifi").put("mode", "off")
+                .put("timeoutMs", 15000))));
+        a.put(book("adb-wifi-toggle",
+            new String[]{"Đổi Gỡ lỗi Wi-Fi","doi go loi wifi",
+                "Bật tắt Gỡ lỗi không dây"},
+            "Toggle Wireless debugging (mode=toggle): read the real "
+                + "state, flip it once via the Developer options "
+                + "switch, read back to verify.",
+            new JSONArray().put(step("set_adb_wifi").put("mode", "toggle")
+                .put("timeoutMs", 15000))));
         a.put(book("idle-off",
             new String[]{"Tắt màn hình idle","tat man hinh idle",
                 "Tắt màn hình treo máy","Thoát màn hình idle"},
@@ -366,10 +406,19 @@ public final class PlaybookEngine {
                     .put("cancelled", isCancelled(activeGeneration)))
             .put("pendingConfirm", pendingConfirmJson(ctx) == null ? JSONObject.NULL : pendingConfirmJson(ctx))
             .put("lastCancelledText", lastCancelledText)
-            .put("lastCancelledStepsDone", lastCancelledStepsDone);
+            .put("lastCancelledStepsDone", lastCancelledStepsDone)
+            .put("playbookDrafts", draftsJson(ctx));
     }
     public static JSONObject handle(Context ctx, JSONObject req) throws Exception {
         String op = req.optString("op", "list");
+        if ("draft_list".equals(op))
+            return new JSONObject().put("ok", true)
+                .put("playbookDrafts", draftsJson(ctx));
+        if ("draft_approve".equals(op))
+            return approveDraft(ctx, req.optString("id", ""),
+                    req.optJSONObject("playbook"));
+        if ("draft_reject".equals(op))
+            return rejectDraft(ctx, req.optString("id", ""));
         if ("list".equals(op))
             return new JSONObject().put("ok", true).put("playbooks", books(ctx))
                 .put("status", status(ctx));
@@ -454,6 +503,124 @@ public final class PlaybookEngine {
         }
         return new JSONObject().put("ok", false).put("error", "unknown_op:" + op);
     }
+    // ---- Tự thích nghi an toàn: nháp playbook chờ duyệt ----
+    // Việc lạ lặp >= DRAFT_REPEAT_THRESHOLD: soạn nháp
+    // draft -> pending_approval, gửi Lead duyệt qua status/relay
+    // + thẻ xác nhận cho Hào. Nháp KHÔNG nằm trong books() nên
+    // trigger không bao giờ tự chạy khi chưa duyệt
+    // (fail-closed). Duyệt = Lead gửi playbook hoàn chỉnh qua
+    // op draft_approve, validate đạt mới lưu vào books + audit.
+    public static synchronized JSONArray draftsJson(Context ctx) {
+        try {
+            String raw = ctx.getSharedPreferences(PREFS,
+                    Context.MODE_PRIVATE).getString(KEY_DRAFTS, "[]");
+            return new JSONArray(raw == null ? "[]" : raw);
+        } catch (Exception e) { return new JSONArray(); }
+    }
+    private static synchronized void saveDrafts(Context ctx,
+            JSONArray drafts) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_DRAFTS, drafts.toString()).apply();
+    }
+    static synchronized void noteRepeatedUnknown(Context ctx,
+            String text) {
+        try {
+            SharedPreferences p = ctx.getSharedPreferences(PREFS,
+                    Context.MODE_PRIVATE);
+            JSONObject counts = new JSONObject(
+                    p.getString(KEY_REPEAT, "{}"));
+            String key = LocalModel.fold(text).trim();
+            if (key.isEmpty()) return;
+            int count = counts.optInt(key, 0) + 1;
+            counts.put(key, count);
+            p.edit().putString(KEY_REPEAT, counts.toString()).apply();
+            if (count < AegisLogic.DRAFT_REPEAT_THRESHOLD) return;
+            JSONArray drafts = draftsJson(ctx);
+            for (int i = 0; i < drafts.length(); i++) {
+                JSONObject d = drafts.getJSONObject(i);
+                if (key.equals(d.optString("foldedTrigger"))
+                        && !"rejected".equals(d.optString("state"))) {
+                    d.put("repeatCount", count)
+                     .put("lastSeenAtMs", System.currentTimeMillis());
+                    saveDrafts(ctx, drafts);
+                    return;
+                }
+            }
+            String id = "draft-" + System.currentTimeMillis();
+            JSONObject draft = new JSONObject()
+                .put("id", id).put("state", "draft")
+                .put("triggerVi", text).put("foldedTrigger", key)
+                .put("repeatCount", count)
+                .put("createdAtMs", System.currentTimeMillis())
+                .put("steps", new JSONArray())
+                .put("noteVi", "Việc lặp " + count
+                        + " lần, chờ Lead soạn/duyệt playbook");
+            String next = AegisLogic.draftNextState("draft", "submit");
+            draft.put("state", next);
+            drafts.put(draft);
+            saveDrafts(ctx, drafts);
+            AppState.audit(ctx, "PLAYBOOK_DRAFT_PENDING_APPROVAL",
+                    id + ":" + text + " x" + count);
+            ConfirmCardQueue.enqueue(ctx, new JSONObject()
+                .put("id", id)
+                .put("titleVi", "Việc lặp: soạn playbook mới?")
+                .put("detailVi", "“" + text + "” đã lặp " + count
+                        + " lần. Nháp đang chờ Lead duyệt, chưa tự chạy.")
+                .put("choices", new JSONArray()
+                        .put("Duyệt soạn playbook").put("Bỏ qua")));
+        } catch (Exception ignored) {}
+    }
+    static synchronized JSONObject approveDraft(Context ctx,
+            String id, JSONObject playbook) throws Exception {
+        JSONArray drafts = draftsJson(ctx);
+        for (int i = 0; i < drafts.length(); i++) {
+            JSONObject d = drafts.getJSONObject(i);
+            if (!id.equals(d.optString("id"))) continue;
+            String next = AegisLogic.draftNextState(
+                    d.optString("state"), "approve");
+            if (next.isEmpty() || playbook == null)
+                return new JSONObject().put("ok", false)
+                    .put("error", "draft_not_pending_approval");
+            validate(playbook);
+            JSONArray a = books(ctx); boolean replaced = false;
+            for (int j = 0; j < a.length(); j++)
+                if (playbook.getString("id").equals(
+                        a.getJSONObject(j).optString("id"))) {
+                    a.put(j, playbook); replaced = true; break;
+                }
+            if (!replaced) a.put(playbook);
+            save(ctx, a);
+            d.put("state", next)
+             .put("approvedPlaybookId", playbook.getString("id"))
+             .put("approvedAtMs", System.currentTimeMillis());
+            saveDrafts(ctx, drafts);
+            AppState.audit(ctx, "PLAYBOOK_DRAFT_APPROVED",
+                    id + "->" + playbook.getString("id"));
+            return new JSONObject().put("ok", true).put("draft", d);
+        }
+        return new JSONObject().put("ok", false)
+            .put("error", "draft_not_found");
+    }
+    static synchronized JSONObject rejectDraft(Context ctx, String id)
+            throws Exception {
+        JSONArray drafts = draftsJson(ctx);
+        for (int i = 0; i < drafts.length(); i++) {
+            JSONObject d = drafts.getJSONObject(i);
+            if (!id.equals(d.optString("id"))) continue;
+            String next = AegisLogic.draftNextState(
+                    d.optString("state"), "reject");
+            if (next.isEmpty())
+                return new JSONObject().put("ok", false)
+                    .put("error", "draft_not_pending_approval");
+            d.put("state", next)
+             .put("rejectedAtMs", System.currentTimeMillis());
+            saveDrafts(ctx, drafts);
+            AppState.audit(ctx, "PLAYBOOK_DRAFT_REJECTED", id);
+            return new JSONObject().put("ok", true).put("draft", d);
+        }
+        return new JSONObject().put("ok", false)
+            .put("error", "draft_not_found");
+    }
     private static void validate(JSONObject b) throws Exception {
         if (b.optString("id").isEmpty()) throw new Exception("playbook_id_required");
         if ("idle-on".equals(b.optString("id")))
@@ -473,7 +640,7 @@ public final class PlaybookEngine {
             if (!action.matches("open_app|tap_text|type_text|wait_text|assert_text|"
                     + "assert_absent|flashlight_on|flashlight_off|weather|"
                     + "idle_on|idle_off|ask_user|stop|wait_ms|set_alarm|open_conversation|set_play_protect"
-                    + "|list_junk|delete_confirmed_junk"))
+                    + "|list_junk|delete_confirmed_junk|open_dev_options|set_adb_wifi"))
                 throw new Exception("bad_step_action:" + action);
         }
     }
@@ -520,6 +687,8 @@ public final class PlaybookEngine {
         if (messenger != null) return run(ctx, messenger, text, execute, t0, gen, confirmBypass);
         JSONObject junk = dynamicJunk(text);
         if (junk != null) return run(ctx, junk, text, execute, t0, gen, confirmBypass);
+        JSONObject devOptions = dynamicDevOptions(text);
+        if (devOptions != null) return run(ctx, devOptions, text, execute, t0, gen, confirmBypass);
         JSONObject settings = dynamicSettings(text);
         if (settings != null) return run(ctx, settings, text, execute, t0, gen, confirmBypass);
         JSONObject tapText = dynamicTapText(text);
@@ -566,6 +735,7 @@ public final class PlaybookEngine {
             if (isCancelled(gen)) return cancelledResult(text, t0, 0);
             if (execute) captureScreenContext(ctx, pending);
             savePending(ctx, pending);
+            noteRepeatedUnknown(ctx, text);
             wakeLead("lead_request", pending);
             AppState.audit(ctx, "PLAYBOOK_MISS_ESCALATE_LEAD", text);
             FloatingButton.event(ctx, "waiting_lead", "Đã gửi việc lạ, đang đánh thức Lead",
@@ -624,6 +794,43 @@ public final class PlaybookEngine {
             new JSONArray().put(step("set_play_protect")
                 .put("enabled", enabled.booleanValue())
                 .put("timeoutMs", 8000).put("onFail", "escalate_cloud")));
+    }
+    /** Playbook hệ thống tổng quát có tham số: mở Tùy chọn nhà
+     *  phát triển; bật/tắt/đổi Gỡ lỗi Wi-Fi (mode on/off/toggle).
+     *  Kiểm chứng trạng thái thật trước/sau trong executeStep,
+     *  đúng trạng thái thì không chạm; không tự bật ADB khi
+     *  ngân hàng/Aegis OFF (guard ở executeStep). */
+    private static JSONObject dynamicDevOptions(String text) throws Exception {
+        String f = " " + LocalModel.fold(text).trim() + " ";
+        boolean adbWifi = f.contains("go loi wifi")
+                || f.contains("go loi khong day")
+                || f.contains("wireless debugging")
+                || f.contains("adb wifi");
+        boolean devOpts = f.contains("tuy chon nha phat trien")
+                || f.contains("developer options");
+        if (!adbWifi && !devOpts) return null;
+        if (!adbWifi) {
+            return book("open-dev-options",
+                new String[]{"Mở Tùy chọn nhà phát triển"},
+                "Open Developer options and verify via accessibility; "
+                    + "icon may be system-hidden there, report real state.",
+                new JSONArray().put(step("open_dev_options")
+                    .put("timeoutMs", 10000)));
+        }
+        String mode = f.contains(" tat ") ? "off"
+                : (f.contains(" doi ") || f.contains("toggle"))
+                        ? "toggle" : "on";
+        return book("adb-wifi-" + mode,
+            new String[]{"Bật Gỡ lỗi Wi-Fi", "Tắt Gỡ lỗi Wi-Fi",
+                "Đổi Gỡ lỗi Wi-Fi"},
+            "Set Wireless debugging mode=" + mode + " parsed from the "
+                + "Vietnamese request. Read adb_wifi_enabled first; "
+                + "already correct means no touch; otherwise open "
+                + "Developer options, flip the real switch via "
+                + "accessibility and read back to verify. Never enable "
+                + "while banking mode or Aegis OFF.",
+            new JSONArray().put(step("set_adb_wifi").put("mode", mode)
+                .put("timeoutMs", 15000).put("onFail", "escalate_cloud")));
     }
     private static JSONObject dynamicMessengerAlarm(String text) throws Exception {
         String f = LocalModel.fold(text);
@@ -1197,6 +1404,8 @@ public final class PlaybookEngine {
             case "wait_ms": return "Chờ theo playbook";
             case "set_alarm": return "Cài và kiểm chứng báo thức";
             case "set_play_protect": return "Bật/tắt và kiểm chứng Play Protect";
+            case "open_dev_options": return "Mở Tùy chọn nhà phát triển";
+            case "set_adb_wifi": return "Bật/tắt Gỡ lỗi Wi-Fi";
             case "open_conversation": return "Mở đúng cuộc trò chuyện";
             case "list_junk": return "Liệt kê tập tin rác (chưa xóa)";
             case "delete_confirmed_junk": return "Xóa rác đã xác nhận";
@@ -1365,6 +1574,10 @@ public final class PlaybookEngine {
                     .put("alreadyCorrect", before == want)
                     .put("error", after == want ? "" : "play_protect_verify_failed");
             }
+            case "open_dev_options":
+                return openDevOptions(ctx, s.optLong("timeoutMs", 10000));
+            case "set_adb_wifi":
+                return setAdbWifi(ctx, s);
             case "open_conversation": {
                 String name = s.optString("text");
                 JSONObject assertName = LocalAgent.doSemantic(ctx, new JSONObject()
@@ -1419,5 +1632,157 @@ public final class PlaybookEngine {
             default:
                 return new JSONObject().put("ok", false).put("error", "bad_action:" + action);
         }
+    }
+    /** Mở Tùy chọn nhà phát triển + kiểm chứng qua accessibility
+     *  (package Cài đặt tiền cảnh + chữ dev-options/Gỡ lỗi). Icon
+     *  có thể bị hệ thống ẩn ở màn này: báo systemHidden thật,
+     *  không lách; thoát ra icon hiện lại (FloatingButton). */
+    private static JSONObject openDevOptions(Context ctx, long timeoutMs)
+            throws Exception {
+        Intent it = new Intent(
+                Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try { ctx.startActivity(it); }
+        catch (Exception e) {
+            Intent fallback = new Intent().setClassName(
+                    "com.android.settings",
+                    "com.android.settings.Settings$DevelopmentSettingsActivity")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(fallback);
+        }
+        long deadline = SystemClock.uptimeMillis()
+                + Math.max(1000, Math.min(timeoutMs, 30000));
+        String pkg = "", cls = "";
+        boolean seenText = false;
+        while (SystemClock.uptimeMillis() < deadline) {
+            ControlAccessibilityService a11y = AppState.accessibility;
+            android.view.accessibility.AccessibilityNodeInfo root =
+                    a11y == null ? null : a11y.getRootInActiveWindow();
+            if (root != null) {
+                pkg = String.valueOf(root.getPackageName());
+                cls = String.valueOf(root.getClassName());
+                if (AegisLogic.isSettingsPackage(pkg)) {
+                    JSONObject tree = a11y.uiTree();
+                    JSONArray nodes = tree.optJSONArray("nodes");
+                    if (nodes != null) for (int i = 0; i < nodes.length(); i++) {
+                        String t = nodes.getJSONObject(i).optString("text");
+                        if (t.contains("nhà phát triển")
+                                || t.contains("Developer")
+                                || t.contains("Gỡ lỗi")) {
+                            seenText = true; break;
+                        }
+                    }
+                    if (seenText) break;
+                }
+            }
+            Thread.sleep(150);
+        }
+        boolean ok = AegisLogic.isSettingsPackage(pkg) && seenText;
+        return new JSONObject().put("ok", ok)
+                .put("foregroundPackage", pkg)
+                .put("foregroundClass", cls)
+                .put("systemHidden",
+                        AegisLogic.isDevOptionsForeground(pkg, cls))
+                .put("error", ok ? "" : "dev_options_not_verified");
+    }
+    /** Gỡ lỗi Wi-Fi tham số mode=on/off/toggle: đọc trạng thái
+     *  thật trước, đúng rồi không chạm (không mở màn hình luôn);
+     *  sai mới mở dev-options, chạm đúng công tắc qua
+     *  accessibility, đọc lại kiểm chứng. Không tự bật ADB khi
+     *  ngân hàng đang hoạt động hoặc Aegis OFF. */
+    private static JSONObject setAdbWifi(Context ctx, JSONObject s)
+            throws Exception {
+        String mode = s.optString("mode",
+                s.optBoolean("enabled", true) ? "on" : "off")
+                .trim().toLowerCase(Locale.ROOT);
+        int before = Settings.Global.getInt(ctx.getContentResolver(),
+                "adb_wifi_enabled", -1);
+        int want = "toggle".equals(mode) ? (before == 1 ? 0 : 1)
+                : "off".equals(mode) ? 0 : 1;
+        JSONObject out = new JSONObject().put("mode", mode)
+                .put("before", before).put("want", want);
+        if (before == want)
+            return out.put("ok", true).put("after", before)
+                    .put("touched", false).put("alreadyCorrect", true);
+        if (want == 1 && BankMode.isActive(ctx))
+            return out.put("ok", false).put("touched", false)
+                    .put("error", "bank_mode_no_adb_enable");
+        if (want == 1 && !AppState.sessionActive)
+            return out.put("ok", false).put("touched", false)
+                    .put("error", "aegis_off_no_adb_enable");
+        JSONObject opened = openDevOptions(ctx,
+                s.optLong("timeoutMs", 15000));
+        out.put("systemHidden", opened.optBoolean("systemHidden"));
+        if (!opened.optBoolean("ok"))
+            return out.put("ok", false).put("touched", false)
+                    .put("error", "dev_options_not_verified");
+        ControlAccessibilityService a11y = AppState.accessibility;
+        if (a11y == null)
+            return out.put("ok", false).put("touched", false)
+                    .put("error", "accessibility_not_connected");
+        boolean touched = false;
+        long deadline = SystemClock.uptimeMillis()
+                + Math.max(3000, Math.min(s.optLong("timeoutMs", 15000), 30000));
+        // Tối đa 2 lượt chạm: hàng Gỡ lỗi không dây có thể mở
+        // trang con chứa công tắc thật; mỗi lượt đọc lại trạng
+        // thái, đạt want thì dừng ngay, không chạm thừa.
+        for (int attempt = 0; attempt < 2
+                && SystemClock.uptimeMillis() < deadline; attempt++) {
+            int now = Settings.Global.getInt(ctx.getContentResolver(),
+                    "adb_wifi_enabled", -1);
+            if (now == want) break;
+            if (!tapAdbWifiSwitch(a11y)) {
+                // Chưa thấy công tắc: cuộn danh sách dev-options.
+                a11y.swipe(540, 1600, 540, 700, 350);
+                Thread.sleep(600);
+                continue;
+            }
+            touched = true;
+            long waitEnd = Math.min(deadline,
+                    SystemClock.uptimeMillis() + 4000);
+            while (SystemClock.uptimeMillis() < waitEnd) {
+                if (Settings.Global.getInt(ctx.getContentResolver(),
+                        "adb_wifi_enabled", -1) == want) break;
+                Thread.sleep(150);
+            }
+        }
+        int after = Settings.Global.getInt(ctx.getContentResolver(),
+                "adb_wifi_enabled", -1);
+        return out.put("ok", after == want).put("after", after)
+                .put("touched", touched).put("alreadyCorrect", false)
+                .put("error", after == want ? ""
+                        : "adb_wifi_verify_failed");
+    }
+    /** Chạm công tắc cùng hàng chữ Gỡ lỗi không dây/Wireless
+     *  debugging (node checkable gần nhất theo chiều dọc); không
+     *  thấy công tắc thì chạm hàng chữ để mở trang con. Không
+     *  chạm hàng Wi-Fi thường (guard wifi_toggle_guard giữ). */
+    private static boolean tapAdbWifiSwitch(
+            ControlAccessibilityService a11y) throws Exception {
+        JSONObject tree = a11y.uiTree();
+        JSONArray nodes = tree.optJSONArray("nodes");
+        if (nodes == null) return false;
+        JSONObject label = null;
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.getJSONObject(i);
+            String t = n.optString("text");
+            if (t.contains("Gỡ lỗi không dây")
+                    || t.contains("Wireless debugging")
+                    || t.contains("Gỡ lỗi Wi-Fi")) { label = n; break; }
+        }
+        if (label == null) return false;
+        JSONArray lb = label.optJSONArray("bounds");
+        int labelCy = label.optInt("centerY");
+        JSONObject bestSwitch = null; int bestDy = Integer.MAX_VALUE;
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.getJSONObject(i);
+            if (!n.optBoolean("checkable")) continue;
+            int dy = Math.abs(n.optInt("centerY") - labelCy);
+            if (dy < bestDy) { bestDy = dy; bestSwitch = n; }
+        }
+        if (bestSwitch != null && bestDy < 220)
+            return a11y.tap(bestSwitch.optInt("centerX"),
+                    bestSwitch.optInt("centerY"));
+        return a11y.tap(label.optInt("centerX"), labelCy);
     }
 }

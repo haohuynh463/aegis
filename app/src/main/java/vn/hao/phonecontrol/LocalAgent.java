@@ -90,6 +90,7 @@ public final class LocalAgent {
     private static volatile long latencySumMs = 0L;
     private static volatile long latencySamples = 0L;
     public static volatile String lastPackage = "";
+    public static volatile String lastClass = "";
     public static volatile int lastNodeCount = 0;
     private static volatile long lastSignature = 0L;
     private static volatile long lastProcessAt = 0L;
@@ -263,6 +264,10 @@ public final class LocalAgent {
         }
         CharSequence pkg = event.getPackageName();
         if (pkg != null) lastPackage = pkg.toString();
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            CharSequence cls = event.getClassName();
+            if (cls != null) lastClass = cls.toString();
+        }
 
         long eventTime = event.getEventTime(); // uptimeMillis lúc sự kiện xảy ra
         if (now - lastProcessAt < 25 && event.getEventType()
@@ -1017,6 +1022,7 @@ public final class LocalAgent {
         o.put("avgEventLatencyMs", latencySamples > 0 ? latencySumMs / latencySamples : -1);
         o.put("maxEventLatencyMs", maxEventLatencyMs);
         o.put("lastPackage", lastPackage);
+        o.put("lastClass", lastClass);
         o.put("lastNodeCount", lastNodeCount);
         o.put("activeWatches", watches.size());
         o.put("idleAutoWaitMs", idleAutoWaitMs);

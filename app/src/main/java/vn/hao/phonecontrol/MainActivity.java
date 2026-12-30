@@ -909,8 +909,10 @@ public class MainActivity extends Activity {
                         ? "\nAI chưa chắc, cần bạn xác nhận/nói rõ hơn." : "");
                 runOnUiThread(() -> { requestResult.setText(msg); refresh(); });
             } catch (Exception e) {
+                AppState.audit(this, "LOCAL_COMMAND_UI_ERROR",
+                    e.getClass().getSimpleName() + ": " + e.getMessage());
                 runOnUiThread(() -> requestResult.setText(
-                    "Lỗi: " + e.getClass().getSimpleName() + " " + e.getMessage()));
+                    "Chưa làm được, chi tiết đã ghi lại để kiểm tra"));
             }
         }, "local-command-ui").start();
     }
@@ -1099,8 +1101,10 @@ public class MainActivity extends Activity {
                             String msg;
                             try{
                                 org.json.JSONObject r=NearRootManager.pair(this,new org.json.JSONObject().put("host",host).put("port",port).put("code",cd));
-                                msg=r.optBoolean("ok",false)?"Đã ghép ADB, shell UID 2000 sẵn sàng":"Ghép chưa đạt: "+r.optString("error","unknown");
-                            }catch(Exception e){ msg="Ghép lỗi: "+e.getClass().getSimpleName(); }
+                                String rawErr=r.optString("error","unknown");
+                                if(!r.optBoolean("ok",false)) AppState.audit(this,"ADB_PAIR_UI_ERROR",rawErr);
+                                msg=r.optBoolean("ok",false)?"Đã ghép ADB, shell UID 2000 sẵn sàng":"Ghép chưa đạt: "+AegisLogic.friendlyErrorVi(rawErr);
+                            }catch(Exception e){ AppState.audit(this,"ADB_PAIR_UI_ERROR",e.getClass().getSimpleName()); msg="Ghép chưa đạt, chi tiết đã ghi lại để kiểm tra"; }
                             String fmsg=msg; runOnUiThread(()->{ Toast.makeText(this,fmsg,Toast.LENGTH_LONG).show(); refresh(); });
                         },"adb-pair-ui").start();
                     }),margins());

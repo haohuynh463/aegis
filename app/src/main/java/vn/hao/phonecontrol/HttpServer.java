@@ -697,6 +697,8 @@ public class HttpServer {
                                 strictJsonString(json, "agent", "")));
                 String progSession = strictJsonString(json,
                         "progressSession", "");
+                String progPresence = strictJsonString(json,
+                        "presence", "");
                 if (stepCur == null || stepTot == null
                         || completed == null || subCur == null
                         || subTot == null || timeout == null
@@ -704,7 +706,8 @@ public class HttpServer {
                         || progTitle == null || progDetail == null
                         || progDone == null || progNext == null
                         || progWait == null || progError == null
-                        || progAgent == null || progSession == null) {
+                        || progAgent == null || progSession == null
+                        || progPresence == null) {
                     return new JSONObject().put("ok", false)
                             .put("error", "validation:bad_progress_type")
                             .put("floating", FloatingButton.statusJson());
@@ -713,7 +716,7 @@ public class HttpServer {
                     progState, progTitle, progDetail, progDone, progNext,
                     progWait, stepCur, stepTot, completed, subCur,
                     subTot, progError, timeout, progAgent, progSession,
-                    progSeq);
+                    progSeq, progPresence);
                 Thread.sleep(350);
                 JSONObject out = new JSONObject()
                     .put("floating", FloatingButton.statusJson());
