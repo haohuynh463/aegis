@@ -1181,6 +1181,150 @@ public final class AegisLogicTest {
                 && AegisLogic.devOptionsOpenRequest(
                         "m\u1edf t\u00f9y ch\u1ecdn nh\u00e0"
                         + " ph\u00e1t tri\u1ec3n cho t\u00f4i"));
+        // BUG-GATEC-NEG-05: regression rộng theo LỚP, cả hai đích.
+        // Modal will/might/must/ought/need/dare x i/we, hai chiều.
+        for (String modal : new String[]{"will", "might", "must",
+                "ought", "need", "dare"})
+            for (String subj : new String[]{"i", "we"}) {
+                check("NEG-05 modal+subj không chạm: "
+                        + modal + " " + subj,
+                        AegisLogic.adbWifiMode(modal + " " + subj
+                            + " enable wireless debugging").isEmpty()
+                        && !AegisLogic.devOptionsOpenRequest(
+                            modal + " " + subj
+                            + " open developer options"));
+                check("NEG-05 subj+modal không chạm: "
+                        + subj + " " + modal,
+                        AegisLogic.adbWifiMode(subj + " " + modal
+                            + " enable wireless debugging").isEmpty()
+                        && !AegisLogic.devOptionsOpenRequest(
+                            subj + " " + modal
+                            + " open developer options"));
+            }
+        String[] neg05 = {
+            // Modal biến thể: ought/need to, trạng từ chen, rút gọn.
+            "ought i to enable wireless debugging",
+            "we ought to enable wireless debugging",
+            "i need to enable wireless debugging",
+            "we must enable wireless debugging",
+            "i really must enable wireless debugging",
+            "dare we enable wireless debugging",
+            "we dare enable wireless debugging",
+            "i'll enable wireless debugging",
+            "we'll open developer options",
+            "will you enable wireless debugging",
+            "might you open developer options",
+            // wh-: why/when/where/who/which/what.
+            "why enable wireless debugging",
+            "why should we enable wireless debugging",
+            "when to enable wireless debugging",
+            "when should i open developer options",
+            "where to enable wireless debugging",
+            "where is wireless debugging enable",
+            "who can enable wireless debugging",
+            "who should open developer options",
+            "which way to enable wireless debugging",
+            "which setting to open developer options",
+            "what to enable wireless debugging",
+            "what does enable wireless debugging do",
+            "enable wireless debugging when",
+            // aux was/does/did/are/am + supposed.
+            "was i supposed to enable wireless debugging",
+            "was we supposed to open developer options",
+            "does enabling wireless debugging help",
+            "does it enable wireless debugging",
+            "did i enable wireless debugging",
+            "did we open developer options",
+            "are we supposed to enable wireless debugging",
+            "are you supposed to open developer options",
+            "am i supposed to enable wireless debugging",
+            "am i to open developer options",
+            "i am supposed to enable wireless debugging",
+            "we are supposed to open developer options",
+            // Giả định suppose/assuming/in case/when we/once we/
+            // to enable is safe.
+            "suppose we enable wireless debugging",
+            "suppose i open developer options",
+            "assuming we enable wireless debugging",
+            "assuming i open developer options",
+            "in case we enable wireless debugging",
+            "enable wireless debugging in case",
+            "when we enable wireless debugging",
+            "when i open developer options",
+            "once we enable wireless debugging",
+            "once i open developer options",
+            "to enable wireless debugging is safe",
+            "to open developer options is safe",
+            "enabling wireless debugging is safe",
+            "enable wireless debugging is safe",
+            // Guide steps/walkthrough/method/way/teach/show steps.
+            "steps to enable wireless debugging",
+            "step to open developer options",
+            "walkthrough to enable wireless debugging",
+            "walkthrough open developer options",
+            "method to enable wireless debugging",
+            "method open developer options",
+            "way to enable wireless debugging",
+            "best way to open developer options",
+            "teach me to enable wireless debugging",
+            "teach me open developer options",
+            "show steps to enable wireless debugging",
+            "show me the steps to open developer options",
+            "show me steps enable wireless debugging",
+            // Việt khi nào/ai/liệu/giả sử/dạy tôi/giải thích/
+            // để làm gì.
+            "khi nào bật gỡ lỗi wifi",
+            "khi nào mở tùy chọn nhà phát triển",
+            "ai bật gỡ lỗi wifi",
+            "ai mở tùy chọn nhà phát triển",
+            "liệu bật gỡ lỗi wifi",
+            "liệu mở tùy chọn nhà phát triển",
+            "giả sử bật gỡ lỗi wifi",
+            "giả sử mở tùy chọn nhà phát triển",
+            "dạy tôi bật gỡ lỗi wifi",
+            "dạy tôi mở tùy chọn nhà phát triển",
+            "giải thích bật gỡ lỗi wifi",
+            "giải thích mở tùy chọn nhà phát triển",
+            "bật gỡ lỗi wifi để làm gì",
+            "mở tùy chọn nhà phát triển để làm gì",
+        };
+        for (String q : neg05)
+            check("NEG-05 không chạm: " + q,
+                    q.contains("developer options")
+                        || q.contains("phát triển")
+                        ? !AegisLogic.devOptionsOpenRequest(q)
+                        : AegisLogic.adbWifiMode(q).isEmpty());
+        // Positive control NEG-05: can/could/would you + lệnh rõ.
+        check("NEG-05 can/could/would you vẫn chạy",
+                "on".equals(AegisLogic.adbWifiMode(
+                        "can you enable wireless debugging"))
+                && "off".equals(AegisLogic.adbWifiMode(
+                        "could you disable wireless debugging"))
+                && "on".equals(AegisLogic.adbWifiMode(
+                        "would you enable wireless debugging"))
+                && "off".equals(AegisLogic.adbWifiMode(
+                        "would you please disable wireless debugging"))
+                && AegisLogic.devOptionsOpenRequest(
+                        "can you open developer options")
+                && AegisLogic.devOptionsOpenRequest(
+                        "could you open developer options")
+                && AegisLogic.devOptionsOpenRequest(
+                        "would you open developer options"));
+        check("NEG-05 lệnh rõ vẫn chạy",
+                "on".equals(AegisLogic.adbWifiMode(
+                        "please enable wireless debugging"))
+                && "on".equals(AegisLogic.adbWifiMode(
+                        "enable wireless debugging right away"))
+                && "off".equals(AegisLogic.adbWifiMode(
+                        "disable wireless debugging please"))
+                && "on".equals(AegisLogic.adbWifiMode(
+                        "bật gỡ lỗi wifi cho tôi"))
+                && "off".equals(AegisLogic.adbWifiMode(
+                        "tắt gỡ lỗi wifi cho tôi"))
+                && AegisLogic.devOptionsOpenRequest(
+                        "mở tùy chọn nhà phát triển cho tôi")
+                && AegisLogic.devOptionsOpenRequest(
+                        "please open developer options"));
         // Gate C BUG-09118-02: switch chỉ cùng hàng/bounds nhãn.
         check("switch cùng hàng nhãn",
                 AegisLogic.switchSameRowAsLabel(100, 220, 130, 190));

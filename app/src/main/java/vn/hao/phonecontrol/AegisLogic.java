@@ -980,7 +980,15 @@ final class AegisLogic {
      *  if/what happens if/do we need... đều là hỏi/giả định;
      *  Việt cách/nên/nếu/hướng dẫn + động từ là hỏi cách/ý/giả
      *  định/hướng dẫn, không chạm. Chỉ can/could you + động từ
-     *  và lệnh rõ (enable/bật/mở... cho tôi) mới chạy. */
+     *  và lệnh rõ (enable/bật/mở... cho tôi) mới chạy.
+     *  BUG-GATEC-NEG-05 (theo LỚP trọn): modal còn lại
+     *  will/might/must/ought/need/dare + i/we cả hai chiều, wh-
+     *  why/when/where/who/which/what, aux was/does/did/are/am
+     *  (+ supposed to), giả định suppose/assuming/in case/
+     *  when we/once we/"to enable is safe", hướng dẫn steps/
+     *  walkthrough/method/way/teach/show steps, Việt khi nào/
+     *  ai/liệu/giả sử/dạy tôi/giải thích/để làm gì đều không
+     *  chạm. Chỉ can/could/would you + lệnh rõ mới chạy. */
     private static boolean questionCheckOrNegated(String raw, String f) {
         String cleaned = cleanRaw(raw);
         if (cleaned.contains("?") || cleaned.contains("؟")
@@ -1002,23 +1010,64 @@ final class AegisLogic {
         // hướng dẫn, không liệt kê từng biến thể. "can/could you"
         // không khớp (you không thuộc i/we) nên lệnh nhờ việc chạy.
         String[] classes = {
-            // modal + i/we và i/we + modal (hỏi ý/đề xuất).
-            "\\b(can|could|shall|may|would|should)\\s+(i|we)\\b",
-            "\\b(i|we)\\s+(can|could|shall|may|would|should)\\b",
+            // modal + i/we và i/we + modal (hỏi ý/đề xuất/tuyên bố
+            // nghĩa vụ): NEG-04 can/could/shall/may/would/should +
+            // NEG-05 will/might/must/ought/need/dare, cả hai chiều,
+            // kể cả trạng từ chen giữa i/we và modal (i really must)
+            // và rút gọn i/we ll (will), i/we d (would).
+            "\\b(can|could|shall|may|would|should|will|might|must"
+                + "|ought|need|dare)\\s+(i|we)\\b",
+            "\\b(i|we)\\s+(\\w+\\s+)?(can|could|shall|may|would"
+                + "|should|will|might|must|ought|need|dare)\\b",
+            "\\b(i|we)\\s+(ll|d)\\b",
+            // modal + you ngoài can/could/would you là hỏi, không
+            // phải lệnh nhờ việc đã chốt giữ.
+            "\\b(shall|may|should|will|might|must|ought|need|dare)"
+                + "\\s+you\\b",
             // how... / is it... : hỏi cách/trạng thái/điều kiện.
             "\\bhow\\b", "\\bis\\s+it\\b",
+            // NEG-05 wh-: why/when/where/who/which/what (+ how ở
+            // trên) ở bất kỳ vị trí nào đều là câu hỏi.
+            "\\b(why|when|where|who|which|what)\\b",
             // if / what happens (if|when) / do|does + i/we (need...).
-            "\\bif\\b", "\\bwhat\\s+(happens|will happen"
-                + "|would happen)\\b",
+            "\\bif\\b",
             "\\b(do|does)\\s+(i|we)\\b",
+            // NEG-05 aux đảo ngữ was/does/did/are/am (+ were/is)
+            // với i/we/it/you/this/that, does + V-ing, và mọi
+            // "supposed to" (am/are/was i/we supposed to...).
+            "\\b(was|were|does|did|are|am|is)\\s+"
+                + "(i|we|it|you|this|that)\\b",
+            "\\bdoes\\s+\\w+ing\\b",
+            "\\bsupposed\\s+to\\b",
+            // NEG-05 giả định: suppose/supposing/assuming/assume,
+            // in case, when/once + i/we (when đã chặn ở wh-),
+            // "to enable/open ... is safe/ok/..." và V-ing ... is.
+            "\\b(suppose|supposing|assuming|assume|assumed)\\b",
+            "\\bin\\s+case\\b",
+            "\\b(once|when)\\s+(i|we)\\b",
+            "\\bto\\s+(enable|disable|toggle|open)\\b.*\\bis\\b",
+            "\\b(enabling|disabling|toggling|opening)\\b.*\\bis\\b",
+            "\\bis\\s+(safe|ok|okay|alright|allowed|necessary"
+                + "|possible|risky|dangerous)\\b",
             // Việt: cách/nên/nếu/hướng dẫn (+động từ) = hỏi, không lệnh.
             // Fold mất dấu: cach/nen/neu/huong dan không xuất hiện
             // trong lệnh rõ bật/tắt/mở đích này.
             "\\b(cach|nen|neu)\\b",
             "\\bhuong\\s+dan\\b", "\\bchi\\s+dan\\b",
-            // Anh cùng lớp hướng dẫn: guide/instructions/tutorial.
+            // NEG-05 Việt: khi nào/ai/liệu/giả sử (giả định)/
+            // dạy tôi/giải thích/để làm gì = hỏi, không lệnh.
+            "\\bkhi\\s+nao\\b", "\\bai\\b", "\\blieu\\b",
+            "\\bgia\\s+(su|dinh)\\b",
+            "\\bday\\s+(toi|minh|em)\\b",
+            "\\bgiai\\s+thich\\b",
+            "\\bde\\s+lam\\s+gi\\b",
+            // Anh cùng lớp hướng dẫn: guide/instructions/tutorial
+            // + NEG-05 steps/walkthrough/method/way/teach/
+            // show steps. "right away" không khớp \\bway\\b.
             "\\b(guide|instruction|instructions|tutorial)\\b",
-            "\\bstep\\s+by\\s+step\\b"};
+            "\\bstep\\s+by\\s+step\\b",
+            "\\b(steps?|walkthrough|method|way|teach|teaching)\\b",
+            "\\bshow\\b.*\\bsteps?\\b"};
         for (String rx : classes)
             if (java.util.regex.Pattern.compile(rx).matcher(f).find())
                 return true;
