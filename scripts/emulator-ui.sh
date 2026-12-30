@@ -290,11 +290,8 @@ for page, key, visible_key in (
     if page == "agents":
         agents = floating(st).get("agents") or []
         assert len(agents) == 7, agents
-        xml = open(f"{OUT}/09-panel-agents.xml", encoding="utf-8",
-                   errors="ignore").read()
-        # Dump có thể không chứa accessibility overlay; statusJson
-        # là bằng chứng chính, dump chỉ đối chiếu khi có.
-        print(f"agents dump chứa tab: {'Danh sách AI' in xml}")
+        assert floating(st).get("panelPage") == "agents"
+        assert floating(st).get("agentsVisible") is True
 
 
 

@@ -502,9 +502,16 @@ with tempfile.TemporaryDirectory() as td:
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         import time as _t
-        _t.sleep(0.45)
-        sidecar = json.loads(pathlib.Path(sf + ".watch.json")
-                             .read_text(encoding="utf-8"))
+        sidecar = {}
+        for _ in range(50):
+            _t.sleep(0.1)
+            try:
+                sidecar = json.loads(pathlib.Path(sf + ".watch.json")
+                                     .read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if sidecar.get("emits", 0) >= 3:
+                break
         check("CLI watch heartbeat sidecar emits>=3",
               sidecar["emits"] >= 3 and sidecar["agent"] == "Code-Main")
         out = subprocess.run(
