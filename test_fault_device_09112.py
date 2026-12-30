@@ -177,7 +177,7 @@ check("5 thứ tự tắt helper: freeze trước tắt Shizuku/dev (endHelper) 
                 "NearRootManager.unbind(ctx)",
                 "stopShizukuServer(ctx, null)", "adb_wifi_enabled")
       and order(heavy, "NearRootManager.freezePackages(", "NearRootManager.unbind(app)",
-                '"adb_wifi_enabled", 0', "DISCONNECT_VPN"))
+                "restoreDevTarget(app, err)", "DISCONNECT_VPN"))
 
 # ---------- 6-9. Shizuku shell bind fail ----------
 bind = sl(NR, "private static synchronized JSONObject bindInternal",
@@ -235,7 +235,8 @@ check("11 cleanVerified source: status=stored&&!heavy&&dirtyReasons rỗng, "
       "boolean cleanVerified = p.getBoolean(K_CLEAN_VERIFIED, false)"
       in status_co
       and "&& !heavyPending && reasons.length() == 0" in status_co
-      and 'reasons.put("adb_wifi_on")' in CO
+      and 'reasons.put(devTarget(ctx, 2) == 0 ? "adb_wifi_on"' in CO
+      and "devAtTarget(app)" in heavy
       and 'reasons.put("shizuku_shell_still_bound")' in CO
       and ".putBoolean(K_CLEAN_VERIFIED, false)" in sl(
           CO, "public static void snapshotOnStart", "private static int getGlobal")

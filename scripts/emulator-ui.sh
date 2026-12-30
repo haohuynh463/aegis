@@ -10,8 +10,8 @@ PKG="vn.hao.phonecontrol"
 APK="${1:-dist/phone-control-debug.apk}"
 OUT="${EMULATOR_EVIDENCE_DIR:-emulator-evidence}"
 mkdir -p "$OUT"
-fail() { echo "EMULATOR-UI FAIL: $*" >&2; timeout 30 adb logcat -d > "$OUT/logcat.txt" 2>/dev/null || true; exit 1; }
-adb_t() { timeout 30 adb "$@"; }
+fail() { echo "EMULATOR-UI FAIL: $*" >&2; timeout 10 adb devices -l > "$OUT/adb-devices.txt" 2>&1 || true; timeout 10 adb logcat -d > "$OUT/logcat.txt" 2>/dev/null || true; exit 1; }
+adb_t() { timeout 15 adb "$@"; }
 
 adb_t wait-for-device
 for i in $(seq 1 60); do
@@ -32,7 +32,11 @@ adb_t shell pm grant "$PKG" android.permission.WRITE_SECURE_SETTINGS || true
 adb_t shell pm grant "$PKG" android.permission.RECORD_AUDIO || true
 adb_t shell am start -n "$PKG/.MainActivity" | tee "$OUT/am-start.log" || true
 sleep 3
-adb_t wait-for-device || true
+# Device offline sau mở app = app tắt adb_enabled (PR5) hoặc adbd chết:
+# ghi devices/getprop chẩn đoán ngay, không chờ mù wait-for-device.
+timeout 10 adb devices -l | tee "$OUT/adb-devices.txt" || true
+grep -q "device$" "$OUT/adb-devices.txt" || fail "adb device offline sau mở MainActivity (xem adb-devices.txt)"
+adb_t shell getprop ro.kernel.qemu | tee "$OUT/qemu.txt" || true
 if ! adb_t shell pidof "$PKG"; then
   adb_t logcat -d > "$OUT/logcat.txt" 2>/dev/null || true
   adb_t shell dumpsys activity processes > "$OUT/processes.txt" 2>/dev/null || true

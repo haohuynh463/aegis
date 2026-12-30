@@ -30,6 +30,7 @@ jobs:
           python3 test_fault_device_09112.py
           python3 test_debug_logic_0112.py
           python3 test_icon_bubble_offline.py
+          python3 test_clean_snapshot_emulator.py
           mkdir -p /tmp/aegis-test
           javac -encoding UTF-8 -d /tmp/aegis-test app/src/main/java/vn/hao/phonecontrol/AegisLogic.java app/src/main/java/vn/hao/phonecontrol/AgentRegistry.java tests/AegisLogicTest.java tests/AgentRegistryTest.java tests/AgentRegistryLegacyPersistTest.java
           java -cp /tmp/aegis-test vn.hao.phonecontrol.AegisLogicTest

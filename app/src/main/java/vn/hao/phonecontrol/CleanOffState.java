@@ -3,6 +3,7 @@ package vn.hao.phonecontrol;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.provider.Settings;
 
 import org.json.JSONArray;
@@ -19,9 +20,12 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * Chuẩn khi TẮT (mọi đường: nút Bật/Tắt, Dừng khẩn cấp, lệnh Lead,
  * đối soát lúc mở app/boot khi đang tắt):
- *  - development_settings_enabled / adb_enabled / adb_wifi_enabled = 0
- *    (chỉ mở lại theo nhu cầu helper khi AI bật; không khôi phục giá trị
- *    1 cũ vì đó chính là trạng thái bẩn chặn ngân hàng/app khác),
+ *  - development_settings_enabled / adb_enabled / adb_wifi_enabled khôi
+ *    phục đúng snapshot lúc Bật (trước Bật tắt thì tắt 0/0/0 sạch ngân
+ *    hàng; Hào/Lead đã bật sẵn trước Bật thì giữ nguyên trạng thái của
+ *    Hào, BankMode tự tắt khi vào ngân hàng). Emulator: không ghi
+ *    adb_enabled/dev (adbd là đường harness, ghi 0 làm device offline
+ *    + logcat rỗng, root cause Actions PR5 run 52669246300),
  *  - gỡ Trợ năng của chính Aegis khỏi enabled_accessibility_services
  *    + disableSelf() thật (bật lại tự đăng ký khi có WRITE_SECURE_SETTINGS),
  *  - kết thúc phiên helper không mở app tiền cảnh/chạm nút,
@@ -47,6 +51,95 @@ public final class CleanOffState {
     static final String K_TS_OWNED = "tailscale_owned_by_aegis";
     static final String K_TS_PREV = "tailscale_prev_vpn_snapshot";
     static final String K_TS_PREV_HAS = "tailscale_prev_vpn_has";
+    // Snapshot dev/ADB/Gỡ lỗi Wi-Fi lúc Bật (canonical duy nhất):
+    // CleanOff khôi phục đúng snapshot, không tắt mù trạng thái
+    // Hào/Lead đã có trước khi Bật.
+    static final String K_DEV_SNAP_HAS = "clean_snapshot_dev_has";
+    static final String K_DEV_SNAP_DEV = "clean_snapshot_dev";
+    static final String K_DEV_SNAP_ADB = "clean_snapshot_adb";
+    static final String K_DEV_SNAP_WIFI = "clean_snapshot_adb_wifi";
+
+    /** Emulator (Actions KVM): adbd là đường điều khiển harness. */
+    static boolean isEmulator() {
+        try {
+            String fp = Build.FINGERPRINT == null ? "" : Build.FINGERPRINT;
+            String model = Build.MODEL == null ? "" : Build.MODEL;
+            String product = Build.PRODUCT == null ? "" : Build.PRODUCT;
+            if (fp.contains("generic") || fp.contains("emulator")
+                    || fp.contains("sdk_gphone") || model.contains("Emulator")
+                    || model.contains("sdk_gphone")
+                    || product.contains("sdk_gphone")
+                    || product.contains("emulator")) return true;
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            Object v = sp.getMethod("get", String.class, String.class)
+                    .invoke(null, "ro.kernel.qemu", "0");
+            return "1".equals(String.valueOf(v));
+        } catch (Throwable ignored) { return false; }
+    }
+
+    static boolean devSnapshotHas(Context ctx) {
+        return prefs(ctx).getBoolean(K_DEV_SNAP_HAS, false);
+    }
+
+    /** Đích dev/adb/wifi sau tắt: snapshot lúc Bật, chưa có snapshot
+     *  (lượt cũ) thì 0 sạch. index 0=dev 1=adb 2=adbWifi. */
+    static int devTarget(Context ctx, int index) {
+        SharedPreferences p = prefs(ctx);
+        if (!p.getBoolean(K_DEV_SNAP_HAS, false)) return 0;
+        if (index == 0) return p.getInt(K_DEV_SNAP_DEV, 0);
+        if (index == 1) return p.getInt(K_DEV_SNAP_ADB, 0);
+        return p.getInt(K_DEV_SNAP_WIFI, 0);
+    }
+
+    /** Dev/ADB đã ở đích snapshot chưa. Emulator luôn đạt đích phần
+     *  dev/ADB (harness giữ adbd, ghi rõ emulator trong status/detail,
+     *  không tuyên bố đã tắt dev trên emulator). Unknown (-1) trên
+     *  máy thật = chưa đạt, không sạch giả. */
+    static boolean devAtTarget(Context ctx) {
+        if (isEmulator()) return true;
+        return getGlobal(ctx, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED)
+                        == devTarget(ctx, 0)
+                && getGlobal(ctx, Settings.Global.ADB_ENABLED)
+                        == devTarget(ctx, 1)
+                && getGlobal(ctx, "adb_wifi_enabled")
+                        == devTarget(ctx, 2);
+    }
+
+    static String devTargetDetail(Context ctx) {
+        int dev = getGlobal(ctx,
+                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED);
+        int adb = getGlobal(ctx, Settings.Global.ADB_ENABLED);
+        int wifi = getGlobal(ctx, "adb_wifi_enabled");
+        if (isEmulator())
+            return "Emulator: giữ dev/ADB cho harness (đọc thật "
+                    + dev + "/" + adb + "/" + wifi
+                    + "), không ghi adb_enabled kẻo device offline";
+        return "Nhà phát triển/ADB/Gỡ lỗi Wi-Fi = " + dev + "/" + adb
+                + "/" + wifi + ", đích snapshot lúc Bật = "
+                + devTarget(ctx, 0) + "/" + devTarget(ctx, 1) + "/"
+                + devTarget(ctx, 2);
+    }
+
+    /** Khôi phục dev/ADB/wifi về snapshot, đọc lại thật. Emulator
+     *  không ghi (giữ adbd harness). Trả true khi ở đích. */
+    private static boolean restoreDevTarget(Context app,
+            StringBuilder err) {
+        if (isEmulator()) return true;
+        if (!putGlobal(app, "adb_wifi_enabled", devTarget(app, 2)))
+            err.append("adb_wifi_restore_failed;");
+        if (!putGlobal(app, Settings.Global.ADB_ENABLED,
+                devTarget(app, 1)))
+            err.append("adb_restore_failed;");
+        if (!putGlobal(app,
+                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                devTarget(app, 0)))
+            err.append("dev_restore_failed;");
+        return devAtTarget(app);
+    }
+
+    static void clearDevSnapshot(Context ctx) {
+        prefs(ctx).edit().putBoolean(K_DEV_SNAP_HAS, false).apply();
+    }
 
     /** Aegis có sở hữu lượt bật Tailscale hiện tại không (kể cả cờ
      *  legacy bootstrap/helper của bản cũ chưa teardown). */
@@ -144,6 +237,20 @@ public final class CleanOffState {
 
     /** Chụp trạng thái của Hào lúc Bật để Tắt khôi phục đúng (xoay màn hình). */
     public static void snapshotOnStart(Context ctx) {
+        // Chụp dev/ADB/wifi của Hào lúc Bật; snapshot lượt trước
+        // chưa teardown xong thì giữ prev cũ, không chụp đè trạng
+        // thái Aegis đã bật trong phiên.
+        if (!devSnapshotHas(ctx)) {
+            prefs(ctx).edit()
+                    .putBoolean(K_DEV_SNAP_HAS, true)
+                    .putInt(K_DEV_SNAP_DEV, Math.max(0, getGlobal(ctx,
+                            Settings.Global.DEVELOPMENT_SETTINGS_ENABLED)))
+                    .putInt(K_DEV_SNAP_ADB, Math.max(0, getGlobal(ctx,
+                            Settings.Global.ADB_ENABLED)))
+                    .putInt(K_DEV_SNAP_WIFI, Math.max(0,
+                            getGlobal(ctx, "adb_wifi_enabled")))
+                    .apply();
+        }
         // Chụp VPN của Hào lúc Bật để tắt khôi phục đúng; còn
         // ownership lượt trước chưa teardown thì giữ prev cũ.
         if (!tailscaleOwned(ctx)) {
@@ -210,9 +317,7 @@ public final class CleanOffState {
                 .probeItem(ctx, "virtual_display").optString("state"));
         boolean vlmProbeOff = "off".equals(ShutdownReceipt
                 .probeItem(ctx, "vlm").optString("state"));
-        return getGlobal(ctx, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) != 0
-                || getGlobal(ctx, Settings.Global.ADB_ENABLED) != 0
-                || getGlobal(ctx, "adb_wifi_enabled") != 0
+        return !devAtTarget(ctx)
                 || BankMode.isAccessibilityListed(ctx)
                 || p.getBoolean("helper_active", false)
                 || tailscaleOwned(ctx)
@@ -231,13 +336,22 @@ public final class CleanOffState {
     static JSONArray dirtyReasons(Context ctx) {
         JSONArray reasons = new JSONArray();
         SharedPreferences p = prefs(ctx);
-        if (getGlobal(ctx,
-                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) != 0)
-            reasons.put("development_settings_on");
-        if (getGlobal(ctx, Settings.Global.ADB_ENABLED) != 0)
-            reasons.put("adb_on");
-        if (getGlobal(ctx, "adb_wifi_enabled") != 0)
-            reasons.put("adb_wifi_on");
+        if (!isEmulator()) {
+            int devNow = getGlobal(ctx,
+                    Settings.Global.DEVELOPMENT_SETTINGS_ENABLED);
+            int adbNow = getGlobal(ctx, Settings.Global.ADB_ENABLED);
+            int wifiNow = getGlobal(ctx, "adb_wifi_enabled");
+            if (devNow != devTarget(ctx, 0))
+                reasons.put(devTarget(ctx, 0) == 0
+                        ? "development_settings_on"
+                        : "development_settings_not_restored");
+            if (adbNow != devTarget(ctx, 1))
+                reasons.put(devTarget(ctx, 1) == 0 ? "adb_on"
+                        : "adb_not_restored");
+            if (wifiNow != devTarget(ctx, 2))
+                reasons.put(devTarget(ctx, 2) == 0 ? "adb_wifi_on"
+                        : "adb_wifi_not_restored");
+        }
         if (BankMode.isAccessibilityListed(ctx))
             reasons.put("accessibility_listed");
         if (p.getBoolean("helper_active", false))
@@ -315,14 +429,11 @@ public final class CleanOffState {
             boolean deferDevOff = !freezeClean(app);
             if (writeSecure) {
                 if (!deferDevOff) {
-                    if (!putGlobal(app, "adb_wifi_enabled", 0)) err.append("adb_wifi_off_failed;");
-                    if (!putGlobal(app, Settings.Global.ADB_ENABLED, 0)) err.append("adb_off_failed;");
-                    if (!putGlobal(app, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0))
-                        err.append("dev_off_failed;");
+                    restoreDevTarget(app, err);
                     if (!BankMode.setAccessibilityEnabled(app, false))
                         err.append("accessibility_remove_failed;");
                 }
-            } else if (!deferDevOff) {
+            } else if (!deferDevOff && !isEmulator()) {
                 err.append("no_write_secure_settings_cannot_clean;");
             }
             if (stale(gen)) return staleLightOut(out, gen);
@@ -361,15 +472,15 @@ public final class CleanOffState {
             int devNow = getGlobal(app, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED);
             int adbNow = getGlobal(app, Settings.Global.ADB_ENABLED);
             int wifiNow = getGlobal(app, "adb_wifi_enabled");
+            boolean devTargetOk = devAtTarget(app);
             if (!markIfCurrent(gen, "adb",
                     deferDevOff ? "stopping"
-                            : (devNow == 0 && adbNow == 0 && wifiNow == 0) ? "off" : "error",
+                            : devTargetOk ? "off" : "error",
                     deferDevOff
-                            ? "Đóng băng helper trước (tự bật Shizuku nếu binder chết), rồi tắt nhà phát triển/ADB/Gỡ lỗi Wi-Fi + gỡ Trợ năng"
-                            : (devNow == 0 && adbNow == 0 && wifiNow == 0)
-                            ? "Nhà phát triển/ADB/Gỡ lỗi Wi-Fi đã tắt (đọc lại 0/0/0)"
-                            : "Chưa tắt hết: nhà phát triển/ADB/Gỡ lỗi Wi-Fi = "
-                                    + devNow + "/" + adbNow + "/" + wifiNow))
+                            ? "Đóng băng helper trước (tự bật shell nếu cần), rồi khôi phục dev/ADB/Gỡ lỗi Wi-Fi về snapshot + gỡ Trợ năng"
+                            : devTargetOk
+                            ? devTargetDetail(app)
+                            : "Chưa về snapshot: " + devTargetDetail(app)))
                 return staleLightOut(out, gen);
             if (!markIfCurrent(gen, "helper",
                     prefs(app).getBoolean("helper_active", false) ? "error" : "off",
@@ -388,12 +499,12 @@ public final class CleanOffState {
                                     + rotNow.accelerometer + "/" + rotNow.userRotation
                             : "Khóa xoay chưa về snapshot lúc Bật"))
                 return staleLightOut(out, gen);
-            boolean bankClean = devNow == 0 && adbNow == 0 && wifiNow == 0
+            boolean bankClean = devTargetOk
                     && !BankMode.isAccessibilityListed(app);
             if (!markIfCurrent(gen, "bank_clean",
                     deferDevOff ? "stopping" : bankClean ? "off" : "error",
                     deferDevOff ? "Chờ đóng băng helper xong rồi tắt dev/ADB cho sạch ngân hàng"
-                            : bankClean ? "Máy sạch cho ngân hàng: dev/ADB/Trợ năng đã tắt (kiểm chứng thật)"
+                            : bankClean ? "Máy sạch: dev/ADB về snapshot lúc Bật, Trợ năng đã gỡ (kiểm chứng thật)"
                             : "Chưa sạch cho ngân hàng, xem dòng ADB/Trợ năng"))
                 return staleLightOut(out, gen);
             if (stale(gen)) return staleLightOut(out, gen);
@@ -431,6 +542,7 @@ public final class CleanOffState {
                         PrivilegeManager.vpnActive(app) ? "VPN của bạn giữ nguyên" : "VPN đã tắt (kiểm chứng thật)"))
                     return staleLightOut(out, gen);
                 if (rowsClean) {
+                    clearDevSnapshot(app);
                     p.edit().putBoolean(K_CLEAN_VERIFIED, true)
                         .putLong(K_CLEAN_AT, System.currentTimeMillis()).apply();
                 } else {
@@ -683,16 +795,10 @@ public final class CleanOffState {
                 // năng bật ngầm. Ghi 0 rồi đọc lại thật.
                 if (stale(gen)) return;
                 if (BankMode.hasWriteSecureSettings(app)) {
-                    if (!putGlobal(app, "adb_wifi_enabled", 0))
-                        err.append("adb_wifi_off_failed;");
-                    if (!putGlobal(app, Settings.Global.ADB_ENABLED, 0))
-                        err.append("adb_off_failed;");
-                    if (!putGlobal(app,
-                            Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0))
-                        err.append("dev_off_failed;");
+                    restoreDevTarget(app, err);
                     if (!BankMode.setAccessibilityEnabled(app, false))
                         err.append("accessibility_remove_failed;");
-                } else {
+                } else if (!isEmulator()) {
                     err.append("no_write_secure_settings_cannot_clean;");
                 }
                 if (stale(gen)) return;
@@ -707,20 +813,20 @@ public final class CleanOffState {
                         Settings.Global.DEVELOPMENT_SETTINGS_ENABLED);
                 int adbNow = getGlobal(app, Settings.Global.ADB_ENABLED);
                 int wifiNow = getGlobal(app, "adb_wifi_enabled");
-                boolean devOff = devNow == 0 && adbNow == 0 && wifiNow == 0;
+                boolean devOff = devAtTarget(app);
                 if (!markIfCurrent(gen, "adb", devOff ? "off" : "error",
-                        devOff ? "Nhà phát triển/ADB/Gỡ lỗi Wi-Fi đã tắt sau đóng băng (đọc lại 0/0/0)"
-                                : "Chưa tắt hết sau đóng băng: nhà phát triển/ADB/Gỡ lỗi Wi-Fi = "
-                                        + devNow + "/" + adbNow + "/" + wifiNow))
+                        devOff ? devTargetDetail(app)
+                                : "Chưa về snapshot sau đóng băng: "
+                                        + devTargetDetail(app)))
                     return;
                 boolean bankCleanNow = devOff
                         && !BankMode.isAccessibilityListed(app);
                 if (!markIfCurrent(gen, "bank_clean",
                         bankCleanNow ? "off" : "error",
-                        bankCleanNow ? "Máy sạch cho ngân hàng: dev/ADB/Trợ năng đã tắt (kiểm chứng thật)"
+                        bankCleanNow ? "Máy sạch: dev/ADB về snapshot lúc Bật, Trợ năng đã gỡ (kiểm chứng thật)"
                                 : "Chưa sạch cho ngân hàng, xem dòng ADB/Trợ năng"))
                     return;
-                if (!devOff) err.append("dev_adb_not_off_readback;");
+                if (!devOff) err.append("dev_adb_not_at_snapshot_readback;");
                 // VPN canonical: Aegis sở hữu -> ngắt + đọc lại tắt
                 // thật mới xóa ownership; Hào bật sẵn -> giữ, bị tắt
                 // giữa phiên thì nối lại khôi phục prev.
@@ -787,9 +893,7 @@ public final class CleanOffState {
                 // cleanVerified chỉ khi đọc lại thật đủ mọi mục nặng,
                 // không suy từ err rỗng một mình.
                 boolean clean = err.length() == 0
-                        && getGlobal(app, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == 0
-                        && getGlobal(app, Settings.Global.ADB_ENABLED) == 0
-                        && getGlobal(app, "adb_wifi_enabled") == 0
+                        && devAtTarget(app)
                         && !BankMode.isAccessibilityListed(app)
                         && freezeClean(app)
                         && !NearRootManager.shellReady()
@@ -802,6 +906,7 @@ public final class CleanOffState {
                         && !tailscaleOwned(app);
                 synchronized (GEN_LOCK) {
                     if (stale(gen)) return;
+                    if (clean) clearDevSnapshot(app);
                     p.edit().putBoolean(K_CLEAN_VERIFIED, clean)
                             .putLong(K_CLEAN_AT,
                                     System.currentTimeMillis())
@@ -858,6 +963,13 @@ public final class CleanOffState {
                 .put("adbWifiEnabled", getGlobal(ctx, "adb_wifi_enabled"))
                 .put("accessibilityListed", BankMode.isAccessibilityListed(ctx))
                 .put("helperActive", p.getBoolean("helper_active", false))
+                .put("emulator", isEmulator())
+                .put("devSnapshotHas", devSnapshotHas(ctx))
+                .put("devSnapshot", new JSONObject()
+                        .put("dev", devTarget(ctx, 0))
+                        .put("adb", devTarget(ctx, 1))
+                        .put("adbWifi", devTarget(ctx, 2)))
+                .put("devAtTarget", devAtTarget(ctx))
                 .put("freezeClean", freezeClean(ctx))
                 .put("vpnActive", PrivilegeManager.vpnActive(ctx));
     }
