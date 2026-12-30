@@ -193,6 +193,9 @@ public final class FloatingButton {
     private static volatile boolean overlayPermission = false;
     private static volatile String lastAttachError = "";
     private static volatile int attachCount = 0;
+    // Root cũ gỡ không hết (WindowManager owner đổi): giữ tham chiếu
+    // mồ côi, attach mới phải gỡ xong mới được tạo icon thứ hai.
+    private static View orphanRoot = null;
     private static volatile int detachCount = 0;
     private static volatile int hideForCommandCount = 0;
     private static volatile int captureHideDepth = 0;
@@ -781,6 +784,9 @@ public final class FloatingButton {
             .put("labelVi", stateLabel)
             .put("animated", isAnimatedState(state))
             .put("elapsedMs", now - stateSinceMs)
+            .put("relayConnected", AppState.relayConnected)
+            .put("relayStaleSec", AppState.relayStaleSec())
+            .put("progressPendingSync", AppState.progressPendingSync)
             .put("heartbeatAgeMs", now - lastProgressMs)
             .put("timeoutMs", stateTimeoutMs)
             .put("heartbeatTick", heartbeatTick)
@@ -1296,6 +1302,8 @@ public final class FloatingButton {
             String state, String title, String detail, String doneDetail,
             String nextDetail, int step, int total, int completed,
             int subCurrent, int subTotal, String error) {
+        if (!AppState.relayConnected && AppState.sessionActive)
+            AppState.progressPendingSync++;
         if (agent == null || agent.trim().isEmpty()) return;
         ensureJournalLoaded(ctx);
         // Bước con của CHÍNH event này truyền vào registry, không
@@ -2745,6 +2753,17 @@ public final class FloatingButton {
         String agent = showSmall ? smallOpAgent
                 : showPhoneOp ? "Aegis" : agentVi(state);
         String metaLine = agent + (meta.isEmpty() ? "" : " · " + meta);
+        // Watchdog stale: pha đang chạy mà >15s không sự kiện thật
+        // thì nói rõ ngay trên bubble, icon không đơ im lặng.
+        long staleMs = System.currentTimeMillis() - lastProgressMs;
+        if (isAnimatedState(state) && staleMs > 15000)
+            metaLine += " · chưa có sự kiện mới " + (staleMs / 1000) + " s";
+        // Mất relay: hiện rõ mất kết nối/chờ đồng bộ + giây stale,
+        // sự kiện local vẫn hiện bình thường (không đơ giả).
+        if (LocalAgent.enabled && AppState.sessionActive
+                && !AppState.relayConnected)
+            metaLine += " · mất relay " + AppState.relayStaleSec()
+                    + " s, chờ đồng bộ";
         if (showSmall && !smallOpError.isEmpty()
                 && !metaLine.contains(smallOpError))
             metaLine += " · lỗi: " + smallOpError;
@@ -3656,6 +3675,20 @@ public final class FloatingButton {
     private static void attach(Context ctx) {
         appContext = ctx.getApplicationContext();
         if (root != null || !LocalAgent.enabled) return;
+        // Một icon chính duy nhất: root mồ côi còn attached thì gỡ
+        // trước; gỡ không hết thì KHÔNG tạo icon thứ hai.
+        if (orphanRoot != null) {
+            try {
+                WindowManager ow = (WindowManager) orphanRoot.getContext()
+                        .getSystemService(Context.WINDOW_SERVICE);
+                if (ow != null) ow.removeViewImmediate(orphanRoot);
+            } catch (Throwable ignored) {}
+            if (orphanRoot.isAttachedToWindow()) {
+                lastAttachError = "orphan_root_still_attached_single_icon_guard";
+                return;
+            }
+            orphanRoot = null;
+        }
         overlayPermission = Settings.canDrawOverlays(ctx);
         ControlAccessibilityService a11y = AppState.accessibility;
         // Đo thật HyperOS 29/12/2026: TYPE_APPLICATION_OVERLAY hiện ở
@@ -3740,14 +3773,14 @@ public final class FloatingButton {
         bubbleArrow.setVisibility(View.GONE);
         bubbleArrow.setClickable(false); bubbleArrow.setFocusable(false);
         if ("right".equals(dockSide)) {
-            bubbleRoot.addView(bubbleScroll, new LinearLayout.LayoutParams(dp(base,196),
+            bubbleRoot.addView(bubbleScroll, new LinearLayout.LayoutParams(dp(base,172),
                     LinearLayout.LayoutParams.WRAP_CONTENT));
             bubbleRoot.addView(bubbleArrow, new LinearLayout.LayoutParams(dp(base,22),
                     LinearLayout.LayoutParams.WRAP_CONTENT));
         } else {
             bubbleRoot.addView(bubbleArrow, new LinearLayout.LayoutParams(dp(base,22),
                     LinearLayout.LayoutParams.WRAP_CONTENT));
-            bubbleRoot.addView(bubbleScroll, new LinearLayout.LayoutParams(dp(base,196),
+            bubbleRoot.addView(bubbleScroll, new LinearLayout.LayoutParams(dp(base,172),
                     LinearLayout.LayoutParams.WRAP_CONTENT));
         }
         bubbleRoot.setVisibility(View.GONE);
@@ -4384,7 +4417,12 @@ public final class FloatingButton {
             attachCount++;
             lastAttachError = "";
             AppState.audit(ctx, "FLOATING_ON", "type=" + overlayType);
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // AddView lỗi giữa chừng: gỡ container/bubble đã gắn một
+            // phần, không để cửa sổ mồ côi thành icon thứ hai/crash.
+            try { wm.removeViewImmediate(container); } catch (Throwable ignored) {}
+            try { wm.removeViewImmediate(bubbleRoot); } catch (Throwable ignored) {}
+            if (container.isAttachedToWindow()) orphanRoot = container;
             root = null; attachOwner = null;
             lastAttachError = e.getClass().getSimpleName() + ": " + e.getMessage();
             AppState.audit(ctx, "FLOATING_FAILED", lastAttachError);
@@ -4813,7 +4851,15 @@ public final class FloatingButton {
         // Detach/gắn lại icon không xóa chủ lane đang chạy; deadline của
         // từng token vẫn tự gỡ đúng chủ, gắn lại hiện đúng cờ còn lại.
         // Bounds/gap/side reset [-1]/-1/none, không stale sau detach.
-        try { if (wm != null) wm.removeView(root); detachCount++; } catch (Exception ignored) {}
+        try { if (wm != null) wm.removeViewImmediate(root); detachCount++; }
+        catch (Throwable ignored) {}
+        if (root.isAttachedToWindow()) {
+            // Gỡ không hết: giữ mồ côi để attach sau gỡ tiếp, tuyệt
+            // đối không null rồi tạo icon thứ hai chồng lên.
+            orphanRoot = root;
+            AppState.audit(appContext, "FLOATING_ORPHAN",
+                    "detach_still_attached_single_icon_guard");
+        }
         bubbleGeneration++;
         if (pendingSingleTap != null) { main.removeCallbacks(pendingSingleTap); pendingSingleTap = null; }
         root = null; attachOwner = null; circle = null; idleButton = null; cancelButton = null; confirmButton = null; actionRow = null; cancelDesiredVisible = false; cancelVisibilityGeneration++; badge = null; panel = null; input = null; status = null; statusCard = null; journalView = null; journalScroll = null; helperView = null; helperList = null; helperScroll = null; confirmText = null; confirmScroll = null; panelTitle = null; confirmInFlightId = ""; panelPageFrame = null; pageTabs = null; journalTab = null; helperTab = null; agentsTab = null; agentsList = null; agentsScroll = null; statusIcon = null; orbView = null; statusOrb = null; statusElapsed = null; iconView = null; detailBubble = null; bubbleScroll = null; bubbleRoot = null; topRowView = null; panelDivider = null; inputRowView = null; bubbleParams = null; bubbleArrow = null; detailTitle = null; detailText = null; detailMeta = null; main.removeCallbacks(heartbeat);
