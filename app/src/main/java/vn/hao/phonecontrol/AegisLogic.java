@@ -970,7 +970,10 @@ final class AegisLogic {
      *  "cho tôi/mình/phép": "bật ... cho tôi" vẫn là lệnh thật.
      *  BUG-GATEC-NEG-02: no/nope và shall I/can I/may I/is it ok
      *  cũng không chạm; "can you enable ..." là lệnh nhờ việc,
-     *  vẫn chạy (chỉ chặn can/may/shall + I, không chặn can you). */
+     *  vẫn chạy (chỉ chặn can/may/shall + I, không chặn can you).
+     *  BUG-GATEC-NEG-03: shall we/can we/could I/may we/how do I/
+     *  is it alright/what if/avoid + enable/open cũng không chạm;
+     *  can/could you vẫn là lệnh nhờ việc, vẫn chạy. */
     private static boolean questionCheckOrNegated(String raw, String f) {
         String cleaned = cleanRaw(raw);
         if (cleaned.contains("?") || cleaned.contains("؟")
@@ -988,7 +991,10 @@ final class AegisLogic {
             " co phai ", " phai khong ", " vi sao ", " tai sao ",
             " theo doi ", " bat dau ", " co nen ", " should i ",
             " shall i ", " can i ", " may i ", " is it ok ",
-            " is it okay "};
+            " is it okay ",
+            // NEG-03: hỏi ý/cách/giả định, không phải lệnh.
+            " shall we ", " can we ", " could i ", " may we ",
+            " how do i ", " is it alright ", " what if "};
         for (String ph : phrases) if (p.contains(ph)) return true;
         String[] tokens = {"dung", "khong", "chua", "khoan", "cam",
             "ngung", "dang", "xem", "hoi", "sao", "tranh",
@@ -996,7 +1002,9 @@ final class AegisLogic {
             "don", "dont", "not", "never", "should", "cannot",
             "cant", "wont", "isnt", "arent", "doesnt", "shouldnt",
             "couldnt", "wouldnt", "didnt", "hasnt", "havent",
-            "no", "nope"};
+            "no", "nope",
+            // NEG-03: "avoid enable/open ..." là tránh, không chạm.
+            "avoid"};
         String[] words = f.split(" ");
         for (String t : words)
             for (String bad : tokens) if (bad.equals(t)) return true;

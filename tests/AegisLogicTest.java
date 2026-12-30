@@ -1056,6 +1056,35 @@ public final class AegisLogicTest {
                         "no open developer options")
                 && AegisLogic.devOptionsOpenRequest(
                         "can you open developer options"));
+        // BUG-GATEC-NEG-03: đúng 10 case, không chạm.
+        String[] neg03 = {
+            "shall we enable wireless debugging",
+            "can we enable wireless debugging",
+            "could i enable wireless debugging",
+            "may we enable wireless debugging",
+            "how do i enable wireless debugging",
+            "is it alright to enable wireless debugging",
+            "what if we enable wireless debugging",
+            "avoid enable wireless debugging",
+            "avoid open developer options",
+            "can we open developer options",
+        };
+        check("NEG-03 đủ 10 case", neg03.length == 10);
+        for (String q : neg03)
+            check("NEG-03 không chạm: " + q,
+                    q.contains("developer options")
+                        ? !AegisLogic.devOptionsOpenRequest(q)
+                        : AegisLogic.adbWifiMode(q).isEmpty());
+        // Positive control NEG-03: can/could you vẫn chạy.
+        check("NEG-03 can/could you enable/open vẫn chạy",
+                "on".equals(AegisLogic.adbWifiMode(
+                        "can you enable wireless debugging"))
+                && "on".equals(AegisLogic.adbWifiMode(
+                        "could you enable wireless debugging"))
+                && AegisLogic.devOptionsOpenRequest(
+                        "can you open developer options")
+                && AegisLogic.devOptionsOpenRequest(
+                        "could you open developer options"));
         // Gate C BUG-09118-02: switch chỉ cùng hàng/bounds nhãn.
         check("switch cùng hàng nhãn",
                 AegisLogic.switchSameRowAsLabel(100, 220, 130, 190));
