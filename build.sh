@@ -4,11 +4,18 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+# Local: ~/workspace/tools/android (jdk17 + sdk). Actions: setup-java
+# đặt JAVA_HOME, ANDROID_HOME trỏ SDK runner. Một đường canonical.
 TOOLS="${ANDROID_TOOLS:-$HOME/workspace/tools/android}"
-export JAVA_HOME="$TOOLS/jdk17"
+if [ -x "$TOOLS/jdk17/bin/javac" ]; then
+  export JAVA_HOME="$TOOLS/jdk17"
+elif [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/javac" ]; then
+  echo "Không thấy JDK 17 (JAVA_HOME=$JAVA_HOME)" >&2; exit 127
+fi
 export PATH="$JAVA_HOME/bin:$PATH"
-BT="$TOOLS/sdk/build-tools/34.0.0"
-ANDROID_JAR="$TOOLS/sdk/platforms/android-34/android.jar"
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$TOOLS/sdk}}"
+BT="$SDK/build-tools/34.0.0"
+ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 SRC="$ROOT/app/src/main"
 OUT="$ROOT/dist"
 WORK="$ROOT/build-work"

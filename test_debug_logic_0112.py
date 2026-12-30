@@ -293,7 +293,9 @@ public class DebugLogicHarness {
   }
 }
 """
-jdk = pathlib.Path.home() / "workspace/tools/android/jdk17/bin"
+_local_jdk = pathlib.Path.home() / "workspace/tools/android/jdk17/bin"
+jdk = _local_jdk if (_local_jdk / "javac").exists() else pathlib.Path(
+    __import__("shutil").which("javac") or "javac").parent
 jvm_out, jvm_rc = "", -1
 with tempfile.TemporaryDirectory() as td:
     src = pathlib.Path(td) / "vn/hao/phonecontrol"
