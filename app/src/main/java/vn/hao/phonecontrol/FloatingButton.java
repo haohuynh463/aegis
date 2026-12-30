@@ -5116,7 +5116,6 @@ public final class FloatingButton {
         // overlay trước (removeViewImmediate ném lỗi): attach-detach
         // phản ánh số icon đang gắn, không tích lũy giả.
         if (attachCounted) { detachCount++; attachCounted = false; }
-        catch (Throwable ignored) {}
         if (root.isAttachedToWindow()) {
             // Gỡ không hết: giữ mồ côi để attach sau gỡ tiếp, tuyệt
             // đối không null rồi tạo icon thứ hai chồng lên.
