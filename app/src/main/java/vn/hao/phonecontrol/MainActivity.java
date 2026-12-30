@@ -822,9 +822,9 @@ public class MainActivity extends Activity {
             case "ready": label = "Đã bật"; color = GREEN; break;
             case "stopping": label = "Đang tắt"; color = ACCENT; break;
             case "off": label = "Đã tắt"; color = MUTED; break;
-            case "not_needed": label = "Chờ nhu cầu · chưa mở"; color = MUTED; break;
+            case "not_needed": label = "Chờ nhu cầu"; color = MUTED; break;
             case "suspended_bank": label = "Đã tắt · ngân hàng"; color = GREEN; break;
-            case "blocked": label = "Kẹt · cần xác nhận"; color = DANGER; break;
+            case "blocked": label = "Kẹt"; color = DANGER; break;
             case "degraded": label = "Chưa kiểm chứng"; color = Color.rgb(251, 191, 36); break;
             case "error": label = "Lỗi"; color = DANGER; break;
             default: label = state; color = MUTED; break;
@@ -859,9 +859,13 @@ public class MainActivity extends Activity {
         iconLp.rightMargin = dp(8);
         top.addView(icon, iconLp);
         TextView name = text(c.optString("labelVi", c.optString("id", "")), 14, TEXT, true);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        name.setPadding(0, 0, dp(8), 0);
         top.addView(name, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView st = text(label, 13, color, true);
+        st.setSingleLine(true);
         st.setGravity(Gravity.END);
         top.addView(st);
         row.addView(top);
