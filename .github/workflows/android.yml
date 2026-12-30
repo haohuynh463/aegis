@@ -3,16 +3,10 @@ on:
   push:
   pull_request:
   workflow_dispatch:
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
-  packages: write
-  actions: write
-  checks: write
-  statuses: write
+permissions: {}
 jobs:
   unit:
+    permissions: { contents: read }
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,6 +27,7 @@ jobs:
           java -cp /tmp/aegis-test vn.hao.phonecontrol.AgentRegistryTest
           java -cp /tmp/aegis-test vn.hao.phonecontrol.AgentRegistryLegacyPersistTest
   emulator:
+    permissions: { contents: read }
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

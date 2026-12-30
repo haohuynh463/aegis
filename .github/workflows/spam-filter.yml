@@ -1,0 +1,28 @@
+name: Spam filter
+on:
+  issues: { types: [opened] }
+  pull_request_target: { types: [opened] }
+permissions: {}
+jobs:
+  triage:
+    permissions: { issues: write, pull-requests: write }
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const item = context.payload.issue || context.payload.pull_request;
+            const body = (item.body || '').trim();
+            const links = (body.match(/https?:\/\//g) || []).length;
+            const spammy = body.length < 20 || links > 5;
+            const number = item.number;
+            if (context.eventName === 'issues') {
+              await github.rest.issues.addLabels({owner: context.repo.owner, repo: context.repo.repo, issue_number: number, labels: ['triage']});
+              if (spammy) {
+                await github.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: number, body: 'Closed automatically: too little detail or too many links. Please reopen with reproduction steps and no secrets/personal data.'});
+                await github.rest.issues.update({owner: context.repo.owner, repo: context.repo.repo, issue_number: number, state: 'closed', state_reason: 'not_planned'});
+              }
+            } else if (spammy) {
+              await github.rest.issues.addLabels({owner: context.repo.owner, repo: context.repo.repo, issue_number: number, labels: ['triage']});
+              await github.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: number, body: 'Flagged automatically for maintainer review: too little detail or too many links.'});
+            }
