@@ -910,13 +910,13 @@ public final class FloatingButton {
             .put("inputTextLength", inputTextLength)
             .put("inputClearedOnSend", inputClearedOnSend)
             .put("inputRestoredOnFailure", inputRestoredOnFailure)
-            .put("confirmButtonVisible", viewReallyVisible(confirmButton, true))
-            .put("cancelButtonVisible", viewReallyVisible(cancelButton, true))
+            .put("confirmButtonVisible", viewReallyVisible(confirmButton, true) || viewReallyVisible(choiceButton(0), true))
+            .put("cancelButtonVisible", viewReallyVisible(cancelButton, true) || viewReallyVisible(choiceButton(1), true))
             .put("confirmBoundsPolicy", "visible_iff_bounds_height_alpha_nan_hidden_attached_ancestors_expanded_enabled_onscreen_visible_rect")
-            .put("confirmButtonEnabled", confirmButton != null && confirmButton.isEnabled())
-            .put("cancelButtonEnabled", cancelButton != null && cancelButton.isEnabled())
-            .put("confirmButtonBounds", viewBoundsJson(confirmButton, true, root))
-            .put("cancelButtonBounds", viewBoundsJson(cancelButton, true, root))
+            .put("confirmButtonEnabled", (confirmButton != null && confirmButton.isEnabled()) || (choiceButton(0) != null && choiceButton(0).isEnabled()))
+            .put("cancelButtonEnabled", (cancelButton != null && cancelButton.isEnabled()) || (choiceButton(1) != null && choiceButton(1).isEnabled()))
+            .put("confirmButtonBounds", viewReallyVisible(choiceButton(0), true) ? viewBoundsJson(choiceButton(0), true, root) : viewBoundsJson(confirmButton, true, root))
+            .put("cancelButtonBounds", viewReallyVisible(choiceButton(1), true) ? viewBoundsJson(choiceButton(1), true, root) : viewBoundsJson(cancelButton, true, root))
             .put("actionRowBounds", viewBoundsJson(actionRow, true, root))
             .put("confirmLayoutPolicy", "synchronous_visibility_no_reflow_no_empty_action_row_single_button_full_row_two_buttons_50_50_height_48dp")
             .put("cancelPillVisible", false)
@@ -3609,6 +3609,11 @@ public final class FloatingButton {
      *  cùng hiện/ẩn một nhịp, không debounce làm confirm trọn hàng
      *  rồi co nửa hàng (reflow), không actionRow rỗng. Hủy chỉ nằm
      *  trong khung mở khi needs_confirmation hoặc có request thật. */
+    private static View choiceButton(int index) {
+        return choiceRow != null && index >= 0
+                && index < choiceRow.getChildCount()
+                ? choiceRow.getChildAt(index) : null;
+    }
     private static void updateConfirmVisibility() {
         org.json.JSONObject pendingConfirm = appContext == null ? null
                 : PlaybookEngine.pendingConfirmJson(appContext);
