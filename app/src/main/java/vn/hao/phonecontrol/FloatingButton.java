@@ -93,12 +93,11 @@ public final class FloatingButton {
     private static volatile long bubbleAttachPendingSinceMs = 0;
     private static volatile long bubbleDetachIntentAtMs = 0;
     private static volatile long lastBubbleRepairAttemptMs = 0;
-    // Repair leo thang theo intent (Debug FAIL 05-done PR#6:
-    // relayout lặp không leo thang): cùng một intent, lần 1
-    // relayout, lần kế vẫn !reallyVisible thì
-    // removeViewImmediate+addView cùng params
-    // (ensure_remove_readd_escalated). Intent mới hoặc bubble
-    // really-visible trở lại thì reset stage về 0.
+    // Repair tối đa 1 lượt/intent (Debug FAIL BadToken re-add
+    // head ee6cc9ba PR#6): stage 0 chưa sửa, stage>=1 đã tiêu
+    // lượt duy nhất (relayout/re-add/remove-readd sau lỗi, hoặc
+    // owner_stale_full_reattach khi Trợ năng sống null). Intent
+    // mới hoặc bubble really-visible trở lại thì reset stage 0.
     private static volatile long bubbleRepairIntentId = -1;
     private static volatile int bubbleRepairStage = 0;
     private static final long BUBBLE_SHOW_MS = 3500;
@@ -2892,24 +2891,96 @@ public final class FloatingButton {
                         + (lastBubbleAttachError.isEmpty() ? ""
                                 : " err=" + lastBubbleAttachError));
     }
-    /** Sửa cửa sổ bubble đúng 1 lượt, LEO THANG theo intent:
-     *  chưa attached thì re-add; attached mà không really-visible
-     *  (frame WM rỗng loc[0,0]/globalVisibleRect rỗng/0px/alpha/
-     *  GONE) thì lần 1 cùng intent relayout (updateViewLayout
-     *  cùng params), lần kế cùng intent vẫn !reallyVisible thì
-     *  removeViewImmediate+addView cùng params + audit
-     *  ensure_remove_readd_escalated, không relayout lặp vô hạn
-     *  (Debug FAIL 05-done PR#6). Relayout ném lỗi cũng
-     *  remove+re-add ngay. Chỉ gia hạn cửa sổ khi sửa thành
-     *  công; lỗi ghi lastBubbleAttachError + audit. */
+    /** Params bubble MỚI token=null, giữ nguyên hình học đóng
+     *  băng (x/y/width/height/gravity/flags/type/format): params
+     *  cũ mang window token của session Trợ năng đã chết, re-add
+     *  nguyên params ném BadTokenException (Debug FAIL head
+     *  ee6cc9ba PR#6). Gán lại bubbleParams để position/status
+     *  dùng đúng params đang gắn cửa sổ. */
+    private static WindowManager.LayoutParams freshBubbleParams() {
+        WindowManager.LayoutParams old = bubbleParams;
+        WindowManager.LayoutParams fresh =
+                new WindowManager.LayoutParams(old.width, old.height,
+                        old.type, old.flags, old.format);
+        fresh.gravity = old.gravity;
+        fresh.x = old.x;
+        fresh.y = old.y;
+        fresh.horizontalMargin = old.horizontalMargin;
+        fresh.verticalMargin = old.verticalMargin;
+        fresh.horizontalWeight = old.horizontalWeight;
+        fresh.verticalWeight = old.verticalWeight;
+        fresh.windowAnimations = old.windowAnimations;
+        fresh.alpha = old.alpha;
+        fresh.dimAmount = old.dimAmount;
+        fresh.screenBrightness = old.screenBrightness;
+        fresh.buttonBrightness = old.buttonBrightness;
+        fresh.softInputMode = old.softInputMode;
+        fresh.token = null;
+        bubbleParams = fresh;
+        return fresh;
+    }
+    /** Sửa cửa sổ bubble tối đa 1 lượt/intent (Debug FAIL
+     *  BadToken re-add head ee6cc9ba PR#6):
+     *  1) Trước mọi remove: cửa sổ TYPE_ACCESSIBILITY_OVERLAY mà
+     *     Trợ năng sống null hoặc attachOwner không còn là
+     *     service sống thì token/owner đã stale — audit
+     *     owner_stale_full_reattach, detach+attach(appContext)
+     *     gắn lại toàn bộ bằng owner hiện tại, không remove/re-add
+     *     bubble lẻ bằng params/token cũ.
+     *  2) WindowManager lấy từ service sống/appContext, không từ
+     *     bubbleRoot.getContext() (context của owner đã chết).
+     *  3) Re-add luôn freshBubbleParams() token=null, giữ hình
+     *     học đóng băng.
+     *  4) Attached mà frame WM rỗng, owner còn sống: ưu tiên
+     *     KHÔNG remove — updateViewLayout fresh params +
+     *     requestLayout/invalidate + toggle INVISIBLE->VISIBLE.
+     *     Chỉ remove+re-add khi relayout ném lỗi hoặc cửa sổ đã
+     *     detached sau relayout. Lượt sửa này (kể cả thất bại)
+     *     là lượt duy nhất của intent; probe sau cùng intent
+     *     không retry nữa. */
     private static String repairBubbleWindow(String reason) {
         if (bubbleRoot == null || bubbleParams == null) {
             lastBubbleAttachError = reason + ":bubble_root_null";
             auditBubble(reason + "_no_bubble");
             return lastBubbleSelfHealAction;
         }
-        WindowManager wm = (WindowManager) bubbleRoot.getContext()
-                .getSystemService(Context.WINDOW_SERVICE);
+        // Intent mới: lượt retry bắt đầu lại. Cùng intent (kể cả
+        // sau extendBubbleWindow, generation đổi nhưng intent
+        // giữ) stage giữ nguyên để chặn retry lần 2.
+        if (bubbleRepairIntentId != bubbleIntentId) {
+            bubbleRepairIntentId = bubbleIntentId;
+            bubbleRepairStage = 0;
+        }
+        ControlAccessibilityService live = AppState.accessibility;
+        if (bubbleParams.type
+                == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                && (live == null || attachOwner != live)) {
+            // live==null: attach dự phòng có thể vẫn tạo cửa sổ
+            // accessibility (không quyền overlay) với owner là
+            // appContext, probe sau lại thấy stale — lượt full
+            // reattach này tiêu luôn retry của intent để không
+            // vòng detach/attach mỗi giây. live!=null thì sau
+            // attach owner khớp service sống, không vòng lặp,
+            // bubble mới còn nguyên 1 lượt repair.
+            if (live == null && bubbleRepairStage >= 1) {
+                auditBubble(reason + "_retry_exhausted_failed");
+                return lastBubbleSelfHealAction;
+            }
+            if (live == null) bubbleRepairStage = 1;
+            lastBubbleAttachError = "";
+            auditBubble("owner_stale_full_reattach");
+            detach();
+            if (appContext != null) attach(appContext);
+            return "owner_stale_full_reattach";
+        }
+        if (bubbleRepairStage >= 1) {
+            auditBubble(reason + "_retry_exhausted_failed");
+            return lastBubbleSelfHealAction;
+        }
+        Context wmContext = live != null ? live : appContext;
+        WindowManager wm = wmContext == null ? null
+                : (WindowManager) wmContext.getSystemService(
+                        Context.WINDOW_SERVICE);
         if (wm == null) {
             lastBubbleAttachError = reason + ":no_window_manager";
             auditBubble(reason + "_no_wm");
@@ -2917,23 +2988,15 @@ public final class FloatingButton {
         }
         bubbleRoot.animate().cancel();
         bubbleRoot.setAlpha(1f);
-        // Intent mới: leo thang bắt đầu lại từ relayout. Cùng
-        // intent (kể cả sau extendBubbleWindow, generation đổi
-        // nhưng intent giữ) thì stage giữ nguyên để leo thang.
-        if (bubbleRepairIntentId != bubbleIntentId) {
-            bubbleRepairIntentId = bubbleIntentId;
-            bubbleRepairStage = 0;
-        }
+        // Tiêu lượt retry duy nhất của intent trước khi thử,
+        // thất bại cũng không retry cùng intent.
+        bubbleRepairStage = 1;
         String action;
         if (!bubbleRoot.isAttachedToWindow()) {
             try {
                 bubbleAttachPendingSinceMs = System.currentTimeMillis();
-                wm.addView(bubbleRoot, bubbleParams);
+                wm.addView(bubbleRoot, freshBubbleParams());
                 lastBubbleAttachError = "";
-                // Re-add tính là lượt sửa 1 của intent: lần kế
-                // attached mà vẫn !reallyVisible thì leo thang
-                // remove+re-add, không quay về relayout.
-                if (bubbleRepairStage < 1) bubbleRepairStage = 1;
                 action = reason + "_readd";
             } catch (Exception e) {
                 lastBubbleAttachError = reason + "_addView:"
@@ -2943,41 +3006,30 @@ public final class FloatingButton {
                 return lastBubbleSelfHealAction;
             }
         } else {
-            bubbleRoot.setVisibility(View.VISIBLE);
             if (detailBubble != null)
                 detailBubble.setVisibility(View.VISIBLE);
             if (bubbleScroll != null)
                 bubbleScroll.setVisibility(View.VISIBLE);
             if (bubbleArrow != null)
                 bubbleArrow.setVisibility(View.VISIBLE);
-            if (bubbleRepairStage >= 1) {
-                // Leo thang: relayout lượt trước cùng intent không
-                // làm bubble really-visible (frame WM vẫn rỗng)
-                // nên gỡ hẳn + gắn lại cùng params đóng băng,
-                // không đổi hình học. Audit qua action ở cuối:
-                // ensure_remove_readd_escalated (reason=ensure).
-                try { wm.removeViewImmediate(bubbleRoot); }
-                catch (Exception ignored) {}
-                try {
-                    bubbleAttachPendingSinceMs =
-                            System.currentTimeMillis();
-                    wm.addView(bubbleRoot, bubbleParams);
-                    lastBubbleAttachError = "";
-                    bubbleRepairStage = 2;
-                    action = reason + "_remove_readd_escalated";
-                } catch (Exception e2) {
-                    lastBubbleAttachError = reason + "_readd:"
-                            + e2.getClass().getSimpleName() + ":"
-                            + e2.getMessage();
-                    auditBubble(reason + "_remove_readd_escalated_failed");
-                    return lastBubbleSelfHealAction;
-                }
-            } else try {
-                wm.updateViewLayout(bubbleRoot, bubbleParams);
+            try {
+                // Owner sống + attached: không remove. Fresh
+                // params (token=null, hình học đóng băng) +
+                // requestLayout/invalidate + toggle
+                // INVISIBLE->VISIBLE ép WM cấp frame mới.
+                wm.updateViewLayout(bubbleRoot, freshBubbleParams());
+                bubbleRoot.requestLayout();
+                bubbleRoot.invalidate();
+                bubbleRoot.setVisibility(View.INVISIBLE);
+                bubbleRoot.setVisibility(View.VISIBLE);
+                if (!bubbleRoot.isAttachedToWindow())
+                    throw new IllegalStateException(
+                            "detached_after_relayout");
                 lastBubbleAttachError = "";
-                bubbleRepairStage = 1;
                 action = reason + "_relayout";
             } catch (Exception e) {
+                // Chỉ tới đây mới remove: relayout lỗi hoặc
+                // detached. Re-add fresh params token=null.
                 lastBubbleAttachError = reason + "_updateViewLayout:"
                         + e.getClass().getSimpleName() + ":"
                         + e.getMessage();
@@ -2986,9 +3038,9 @@ public final class FloatingButton {
                 try {
                     bubbleAttachPendingSinceMs =
                             System.currentTimeMillis();
-                    wm.addView(bubbleRoot, bubbleParams);
+                    bubbleRoot.setVisibility(View.VISIBLE);
+                    wm.addView(bubbleRoot, freshBubbleParams());
                     lastBubbleAttachError = "";
-                    bubbleRepairStage = 2;
                     action = reason + "_remove_readd";
                 } catch (Exception e2) {
                     lastBubbleAttachError = reason + "_readd:"

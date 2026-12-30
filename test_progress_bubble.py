@@ -337,23 +337,49 @@ check("bubble đóng băng hình học, position chỉ invalidate",
       and _pos.count("bubbleFrozenDockSide = dockSide;") >= 2
       and 'bubbleFrozenDockSide = "";' in _upd
       and '.put("bubbleGeometryFrozen",' in FB)
-# 2) Repair leo thang theo intent: lần 1 relayout (stage 0->1),
-# lần kế cùng intent vẫn !reallyVisible remove+re-add cùng
-# params + audit ensure_remove_readd_escalated; intent mới/
-# really-visible reset stage.
-_rep = FB[FB.index("private static String repairBubbleWindow"):]
+# 2) Repair BadToken re-add (Debug FAIL head ee6cc9ba PR#6):
+# owner stale -> full reattach trước mọi remove; wm từ
+# live/appContext; re-add fresh params token=null giữ hình học;
+# attached owner sống ưu tiên relayout+toggle không remove,
+# chỉ remove khi relayout lỗi/detached; retry tối đa 1/intent.
+_rep = FB[FB.index("private static WindowManager.LayoutParams freshBubbleParams()"):]
 _rep = _rep[:_rep.index("private static void probeBubbleWindow")]
-check("repair leo thang relayout->remove_readd_escalated theo intent",
+check("freshBubbleParams token=null giữ hình học đóng băng",
+      "fresh.token = null;" in _rep
+      and "old.width, old.height" in _rep
+      and "fresh.gravity = old.gravity;" in _rep
+      and "fresh.x = old.x;" in _rep
+      and "fresh.y = old.y;" in _rep
+      and "bubbleParams = fresh;" in _rep)
+check("owner stale full reattach trước remove, wm live/appContext",
+      "TYPE_ACCESSIBILITY_OVERLAY" in _rep
+      and "(live == null || attachOwner != live)" in _rep
+      and _rep.index('auditBubble("owner_stale_full_reattach")')
+      < _rep.index("detach();")
+      < _rep.index("if (appContext != null) attach(appContext);")
+      < _rep.index("wm.removeViewImmediate(bubbleRoot)")
+      and "Context wmContext = live != null ? live : appContext;" in _rep
+      and "(WindowManager) bubbleRoot.getContext()" not in _rep)
+check("attached relayout fresh+requestLayout/invalidate+toggle, không leo thang remove",
+      _rep.index("wm.updateViewLayout(bubbleRoot, freshBubbleParams())")
+      < _rep.index("bubbleRoot.requestLayout();")
+      < _rep.index("bubbleRoot.invalidate();")
+      < _rep.index("bubbleRoot.setVisibility(View.INVISIBLE);")
+      < _rep.index("bubbleRoot.setVisibility(View.VISIBLE);")
+      and "_remove_readd_escalated" not in FB
+      and _rep.count("wm.removeViewImmediate(bubbleRoot)") == 1
+      and _rep.index("wm.updateViewLayout(bubbleRoot, freshBubbleParams())")
+      < _rep.index("wm.removeViewImmediate(bubbleRoot)")
+      and "detached_after_relayout" in _rep
+      and _rep.count("wm.addView(bubbleRoot, freshBubbleParams())") == 2
+      and "wm.addView(bubbleRoot, bubbleParams)" not in _rep)
+check("repair retry tối đa 1/intent",
       "bubbleRepairIntentId != bubbleIntentId" in _rep
       and "bubbleRepairStage = 0;" in _rep
       and "if (bubbleRepairStage >= 1)" in _rep
-      and _rep.index("if (bubbleRepairStage >= 1)")
-      < _rep.index('reason + "_remove_readd_escalated"')
-      < _rep.index('reason + "_relayout"')
-      and "wm.removeViewImmediate(bubbleRoot)" in _rep
-      and "wm.addView(bubbleRoot, bubbleParams)" in _rep
-      and "bubbleRepairStage = 1;" in _rep
-      and "bubbleRepairStage = 2;" in _rep
+      and "_retry_exhausted_failed" in _rep
+      and _rep.index("bubbleRepairStage = 1;")
+      < _rep.index("wm.addView(bubbleRoot, freshBubbleParams())")
       and '.put("bubbleRepairStage", bubbleRepairStage)' in FB)
 _probe = FB[FB.index("private static void probeBubbleWindow()"):]
 _probe = _probe[:_probe.index("private static void scheduleBubbleSelfHeal")]
