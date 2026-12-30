@@ -35,7 +35,7 @@ sleep 3
 # Device offline sau mở app = app tắt adb_enabled (PR5) hoặc adbd chết:
 # ghi devices/getprop chẩn đoán ngay, không chờ mù wait-for-device.
 timeout 10 adb devices -l | tee "$OUT/adb-devices.txt" || true
-grep -q "device$" "$OUT/adb-devices.txt" || fail "adb device offline sau mở MainActivity (xem adb-devices.txt)"
+grep -Eq "[[:space:]]device[[:space:]]" "$OUT/adb-devices.txt" || fail "adb device offline sau mở MainActivity (xem adb-devices.txt)"
 adb_t shell getprop ro.kernel.qemu | tee "$OUT/qemu.txt" || true
 if ! adb_t shell pidof "$PKG"; then
   adb_t logcat -d > "$OUT/logcat.txt" 2>/dev/null || true
