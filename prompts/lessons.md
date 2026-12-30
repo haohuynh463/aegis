@@ -294,3 +294,7 @@ Lead + Code2 (Android/icon/panel; helper/AI/playbook), UI2 (màn hình chính/b�
 
 - Hai icon khi bật: detach removeView lỗi bị nuốt rồi root=null tạo icon thứ hai. Canonical: removeViewImmediate + kiểm isAttached, còn attached giữ orphanRoot, attach mới gỡ mồ côi trước, gỡ không hết thì không tạo icon mới. Bubble 172dp, checklist name padding/singleLine + nhãn ngắn, watchdog stale >15s hiện 'chưa có sự kiện mới' trên bubble.
 - Offline relay: bubble hiện 'mất relay Xs, chờ đồng bộ', sự kiện local vẫn hiện, progressPendingSync đếm khi mất relay và xả khi nối lại, seq chống replay giữ nguyên; dữ liệu di động chỉ khi allow_mobile_data=true (mặc định tắt), chưa cho phép thì chờ Wi-Fi.
+- Owner mảng (khóa giao diện): FloatingButton=icon/bubble/panel/thẻ lựa chọn; ConfirmCardQueue=hàng đợi thẻ bền; Bootstrap/CleanOff=checklist/Tailscale; RelayClient/AppState=offline relay. Một owner mỗi mảng, sửa chồng phải qua regression fault_device + emulator pending.
+- Icon trùng root cause: ensureVisible detach+attach khi a11y owner/type đổi, removeView không hết sinh icon mới. Canonical: root attached thì giữ nguyên (single_icon_keep_attached_root), orphan ẩn hẳn trước attach.
+- Bubble nguyên tử: title/detail/agent/%/giây cùng một event; smallOp không trộn meta pha hệ thống, không "Xong thao tác nhỏ", stale 15s tự xóa.
+- Thẻ pending: actionRow visibility phải gồm card pending; expand khôi phục thẻ sau cài đè; chỉ nút lựa chọn của thẻ, không Hủy yêu cầu thừa.
