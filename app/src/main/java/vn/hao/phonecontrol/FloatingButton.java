@@ -2782,7 +2782,11 @@ public final class FloatingButton {
         // Watchdog stale: pha đang chạy mà >15s không sự kiện thật
         // thì nói rõ ngay trên bubble, icon không đơ im lặng.
         long staleMs = System.currentTimeMillis() - lastProgressMs;
-        if (isAnimatedState(state) && staleMs > 15000)
+        if (staleMs > 60000 && !"idle".equals(state)) {
+            detailText.setText("Dữ kiện cũ " + (staleMs / 1000)
+                    + " s, chưa có sự kiện mới\n" + bubbleDetail);
+            metaLine += " · stale " + (staleMs / 1000) + " s";
+        } else if (isAnimatedState(state) && staleMs > 15000)
             metaLine += " · chưa có sự kiện mới " + (staleMs / 1000) + " s";
         // Mất relay: hiện rõ mất kết nối/chờ đồng bộ + giây stale,
         // sự kiện local vẫn hiện bình thường (không đơ giả).
@@ -3205,7 +3209,7 @@ public final class FloatingButton {
             agentsList.addView(err);
         }
         if (agentsScroll != null)
-            agentsScroll.post(() -> agentsScroll.scrollTo(0, keepScrollY));
+            { final android.widget.ScrollView sc = agentsScroll; if (sc != null) sc.post(() -> { if (agentsScroll == sc) sc.scrollTo(0, keepScrollY); }); }
     }
     /** Tiêu đề mục Danh sách AI: Đang hoạt động / Đang off. */
     private static void addAgentSectionHeader(Context base, String text) {
@@ -3281,7 +3285,7 @@ public final class FloatingButton {
             empty.setTextSize(12);
             empty.setPadding(dp(base,12), dp(base,8), dp(base,12), dp(base,8));
             helperList.addView(empty);
-            if (helperScroll != null) helperScroll.post(() -> helperScroll.scrollTo(0, keepScrollY));
+            { final android.widget.ScrollView sc = helperScroll; if (sc != null) sc.post(() -> { if (helperScroll == sc) sc.scrollTo(0, keepScrollY); }); }
             return;
         }
         for (int i = 0; i < rows.length(); i++) {
@@ -3380,7 +3384,7 @@ public final class FloatingButton {
             cardLp.topMargin = dp(base,4); cardLp.bottomMargin = dp(base,4);
             helperList.addView(card, cardLp);
         }
-        if (helperScroll != null) helperScroll.post(() -> helperScroll.scrollTo(0, keepScrollY));
+        { final android.widget.ScrollView sc = helperScroll; if (sc != null) sc.post(() -> { if (helperScroll == sc) sc.scrollTo(0, keepScrollY); }); }
     }
     private static View.OnTouchListener panelSwipeListener(Context base) {
         final float[] down = new float[2];
@@ -3550,14 +3554,16 @@ public final class FloatingButton {
         int journalScrollY = journalScroll == null ? 0
                 : journalScroll.getScrollY();
         journalView.setText(colored);
-        if (journalScroll != null) {
+        final android.widget.ScrollView jScroll = journalScroll;
+        if (jScroll != null) {
             // Không đụng: tin mới tự kéo xuống mới nhất ngay. Đang
             // chạm/fling (kể cả flick từ đáy chưa rời đáy) hoặc chưa
             // settled đủ 5s từ mốc dừng thật: giữ vị trí, không tự
             // kéo đánh nhau với fling. Kiểm lại ngay lúc post chạy
             // vì fling có thể bắt đầu sau khi update được xếp hàng.
             final int keepY = journalScrollY;
-            journalScroll.post(() -> {
+            jScroll.post(() -> {
+                if (journalScroll != jScroll) return;
                 boolean auto = AegisLogic.journalAutoScroll(
                         journalUserTouching, journalReleasedAtMs,
                         journalLastScrollChangeAtMs,
@@ -3567,9 +3573,9 @@ public final class FloatingButton {
                     journalScrolledAway = false;
                     journalFlingActive = false;
                     journalReleasedAtMs = 0;
-                    journalScroll.fullScroll(View.FOCUS_DOWN);
+                    jScroll.fullScroll(View.FOCUS_DOWN);
                 } else {
-                    journalScroll.scrollTo(0, keepY);
+                    jScroll.scrollTo(0, keepY);
                 }
             });
         }
