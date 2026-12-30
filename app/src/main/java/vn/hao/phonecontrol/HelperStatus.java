@@ -77,7 +77,7 @@ public final class HelperStatus {
             return row(id, label, "error", "Chưa đóng băng",
                     "AI đang tắt nhưng package chưa suspended"
                             + (stopped ? " (process stopped)" : "")
-                            + "; CleanOff sẽ tự bật Shizuku đóng băng "
+                            + "; CleanOff sẽ tự bật ADB nhúng đóng băng "
                             + "khi có Wi-Fi + Trợ năng", true);
         }
         return row(id, label, "waiting", "Chờ nhu cầu",

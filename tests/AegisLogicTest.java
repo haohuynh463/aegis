@@ -45,9 +45,9 @@ public final class AegisLogicTest {
                 true, "Debug", "processing", 3, 4, 181000, "Build", "processing"));
         check("stuck luôn nhận", AegisLogic.acceptMainPhase(
                 true, "Debug", "processing", 3, 4, 5000, "Build", "stuck"));
-        // Agent active heartbeat 45s
-        check("agent active heartbeat tươi", AegisLogic.agentActive("processing", t0, t0 + 44000));
-        check("agent tắt mất heartbeat", !AegisLogic.agentActive("processing", t0, t0 + 46000));
+        // Agent active heartbeat 360s (checkpoint 5 phút + grace)
+        check("agent active heartbeat tươi", AegisLogic.agentActive("processing", t0, t0 + 359000));
+        check("agent tắt mất heartbeat", !AegisLogic.agentActive("processing", t0, t0 + 361000));
         check("agent done tắt", !AegisLogic.agentActive("done", t0, t0));
         // % bước con mịn: completed 0/4 + sub 3/7 -> 11%, không kẹt 0%
         check("percent bước con 0/4 sub3/7=11", AegisLogic.progressPercent(0, 4, 3, 7) == 11);

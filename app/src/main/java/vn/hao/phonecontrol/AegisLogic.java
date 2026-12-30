@@ -104,8 +104,14 @@ final class AegisLogic {
     static int clampInt(int value, int min, int max) {
         return Math.max(min, Math.min(Math.max(min, max), value));
     }
-    /** Agent còn "hoạt động" nếu heartbeat progress trong ngưỡng này. */
-    static final long AGENT_ACTIVE_MS = 45000L;
+    /** Agent còn "hoạt động" nếu heartbeat progress trong ngưỡng
+     *  này. Checkpoint máy ép tối đa 5 phút + grace 1 phút: ngưỡng
+     *  cũ 45s làm Danh sách AI tất cả off sai giữa hai checkpoint/
+     *  bước build dài (d8 >45s) dù đội vẫn đang làm (30/12/2026). */
+    static final long AGENT_ACTIVE_MS = 360000L;
+    /** Ngưỡng stale riêng cho reset startedAt nhiệm vụ mới: giữ
+     *  45s, không đổi theo cửa sổ hiển thị Danh sách AI. */
+    static final long AGENT_STALE_RESET_MS = 45000L;
 
     /** Bubble không ghim: hiện từ shownAt, bắt đầu fade sau 3,5s
      *  (done: 4,5s giữ rõ kết quả), ẩn hẳn sau fade. Panel mở/
@@ -803,7 +809,7 @@ final class AegisLogic {
                         || newTotal != prevTotal))
             return true;
         boolean stale = prevLastSeenMs <= 0
-                || nowMs - prevLastSeenMs > AGENT_ACTIVE_MS;
+                || nowMs - prevLastSeenMs > AGENT_STALE_RESET_MS;
         if ("stuck".equals(prevState) && !newTerminal) {
             // Retry sau stuck: cùng nhiệm vụ nếu tổng khớp (hoặc
             // total=0 cả hai mà bước không quay về đầu) và tiến độ

@@ -192,16 +192,99 @@ def floating(st):
 def wait_for(name, pred, deadline_s=60):
     end = time.time() + deadline_s
     last = None
+    seen = []
     while time.time() < end:
+        t0 = time.time()
         try:
             last = status(name)
+            fl = floating(last)
+            # Wait-log đủ chẩn đoán frame WM rỗng (FAIL 05-done
+            # PR#6 loc[0,0] params[28,170]): paramsW/H,
+            # contentHeight, userHidden, intent/generation,
+            # selfHeal+repairStage/frozen, attach errors.
+            key = (fl.get("state"), fl.get("visible"),
+                   fl.get("detailBubbleVisible"),
+                   fl.get("bubbleAutoHidden"), fl.get("attachCount"),
+                   fl.get("bubbleRootVisibility"),
+                   fl.get("bubbleRootWidth"), fl.get("bubbleRootHeight"),
+                   fl.get("bubbleGlobalVisible"),
+                   fl.get("bubbleRootAlpha"),
+                   fl.get("bubbleParamsX"), fl.get("bubbleParamsY"),
+                   fl.get("bubbleLocationOnScreen"),
+                   fl.get("bubbleGlobalRect"),
+                   fl.get("bubbleParamsWidth"),
+                   fl.get("bubbleParamsHeight"),
+                   fl.get("bubbleContentHeight"),
+                   fl.get("bubbleUserHidden"),
+                   fl.get("bubbleIntentId"), fl.get("bubbleGeneration"),
+                   fl.get("bubbleSelfHealCount"),
+                   fl.get("lastBubbleSelfHealAction"),
+                   fl.get("bubbleRepairStage"),
+                   fl.get("bubbleGeometryFrozen"),
+                   fl.get("lastBubbleAttachError"))
+            if not seen or seen[-1][1] != key:
+                seen.append((round(t0, 3), key,
+                             round(time.time() - t0, 3)))
+                print(f"wait {name}: state={key[0]} visible={key[1]} "
+                      f"bubble={key[2]} autoHidden={key[3]} "
+                      f"attach={key[4]} rootVis={key[5]} "
+                      f"rootWH={key[6]}x{key[7]} global={key[8]} "
+                      f"alpha={key[9]} params={key[10]},{key[11]} "
+                      f"loc={key[12]} rect={key[13]} "
+                      f"paramsW={key[14]} paramsH={key[15]} "
+                      f"contentHeight={key[16]} userHidden={key[17]} "
+                      f"intent={key[18]} generation={key[19]} "
+                      f"selfHeal={key[20]}:{key[21]} "
+                      f"repairStage={key[22]} frozen={key[23]} "
+                      f"attachError={key[24]!r} "
+                      f"status_s={seen[-1][2]}",
+                      flush=True)
             if pred(last):
                 return last
         except Exception as e:
             last = {"error": type(e).__name__}
-        time.sleep(1)
-    raise SystemExit(f"EMULATOR-UI FAIL: chờ {name} quá {deadline_s}s: "
-                     f"{json.dumps(last, ensure_ascii=False)[:800]}")
+            print(f"wait {name}: status error {type(e).__name__} "
+                  f"after {time.time() - t0:.3f}s", flush=True)
+        # Poll 0,25s: cửa sổ done chỉ 4,5s, poll 1s + status chậm
+        # có thể lỡ hẳn done dù bubble đã hiện đúng.
+        time.sleep(0.25)
+    fl = (last or {}).get("floating") or {}
+    # Timeout: chụp screenshot + dumpsys window vào evidence
+    # trước khi FAIL, phân biệt frame WM rỗng/bubble GONE/panel
+    # che mà không cần chạy lại (FAIL 05-done PR#6). Lỗi chụp
+    # không che lỗi timeout gốc.
+    try:
+        shot(f"{name}-timeout")
+    except Exception as e:
+        print(f"timeout screenshot fail {name}: {type(e).__name__}",
+              flush=True)
+    try:
+        with open(f"{OUT}/{name}-timeout-dumpsys-window.txt", "w",
+                  encoding="utf-8", errors="ignore") as fh:
+            subprocess.run(["adb", "shell", "dumpsys", "window"],
+                           stdout=fh, stderr=subprocess.STDOUT,
+                           timeout=30, check=False)
+    except Exception as e:
+        print(f"timeout dumpsys window fail {name}: "
+              f"{type(e).__name__}", flush=True)
+    keys = ("visible", "rootAttached", "state", "detailBubbleVisible",
+            "bubbleRootAttached", "bubbleRootVisibility",
+            "bubbleRootAlpha", "bubbleAutoHidden", "bubbleBounds",
+            "attachCount", "detachCount", "attachPending",
+            "orphanRootAttached", "orphanBubbleAttached",
+            "lastEnsureAction", "overlayType",
+            "attachOwnerMatchesAccessibility", "expanded",
+            "phoneOpActive", "phaseQueueDepth", "detailBubbleText",
+            "bubbleParamsX", "bubbleParamsY", "bubbleParamsWidth",
+            "bubbleParamsHeight", "bubbleContentHeight",
+            "bubbleUserHidden", "bubbleIntentId", "bubbleGeneration",
+            "bubbleSelfHealCount", "lastBubbleSelfHealAction",
+            "bubbleRepairStage", "bubbleGeometryFrozen",
+            "lastBubbleAttachError", "bubbleLocationOnScreen",
+            "bubbleGlobalRect", "bubbleGlobalVisible")
+    raise SystemExit(f"EMULATOR-UI FAIL: chờ {name} quá {deadline_s}s "
+                     f"(screenshot+dumpsys window: {name}-timeout*): "
+                     f"{json.dumps({k: fl.get(k) for k in keys}, ensure_ascii=False)[:2000]}")
 
 def progress(state, title, detail, done, nxt, step, completed):
     global seq
@@ -215,6 +298,16 @@ def progress(state, title, detail, done, nxt, step, completed):
         "progressSession": SESSION, "progressSeq": seq,
         "timeoutMs": 180000})
     assert out.get("ok"), f"progress {state} bị từ chối: {out}"
+    fl = out.get("floating") or {}
+    print(f"progress {state}: floating state={fl.get('state')} "
+          f"visible={fl.get('visible')} "
+          f"bubble={fl.get('detailBubbleVisible')} "
+          f"autoHidden={fl.get('bubbleAutoHidden')} "
+          f"attach={fl.get('attachCount')} "
+          f"rootVis={fl.get('bubbleRootVisibility')} "
+          f"rootWH={fl.get('bubbleRootWidth')}x{fl.get('bubbleRootHeight')} "
+          f"global={fl.get('bubbleGlobalVisible')} "
+          f"alpha={fl.get('bubbleRootAlpha')}", flush=True)
     return out
 
 def shot(name):

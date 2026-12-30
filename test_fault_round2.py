@@ -279,7 +279,7 @@ check("4 confirm visible=bounds cùng predicate",
 check("5 startedAt done lặp/heartbeat>45 logic thuần + caller",
       "agentStartedAtResets(" in (ROOT/"app/src/main/java/vn/hao/phonecontrol/AgentRegistry.java").read_text()
       and "prevTerminal && newTerminal) return false" in AL
-      and "nowMs - prevLastSeenMs > AGENT_ACTIVE_MS" in AL)
+      and "nowMs - prevLastSeenMs > AGENT_STALE_RESET_MS" in AL)
 
 # ---- 6 endHelper bank giữa chừng + freeze probe ----
 end = PM.split("private static synchronized JSONObject endHelperInternal")[1].split("private static JSONObject bankGuardEnd")[0]
@@ -389,7 +389,9 @@ try:
                    done_detail="x", next_detail="n")
 finally:
     ap.emit = orig_emit2
-check("2b run heartbeat sàn không hammer", 2 <= len(ev_hb) <= 9)
+# initial + heartbeat sàn 0,1s trong ~0,8s (gồm startup) + success
+# ~10; hammer thật (0,0001 không sàn) sẽ là hàng nghìn.
+check("2b run heartbeat sàn không hammer", 2 <= len(ev_hb) <= 12)
 # Write state nhiều thread cùng file: tmp unique, file cuối hợp lệ.
 with tempfile.TemporaryDirectory() as td:
     sf = os.path.join(td, "w.json")
