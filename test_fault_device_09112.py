@@ -564,6 +564,15 @@ check("35 offline relay: mất kết nối+giây stale+chờ đồng bộ, local
       and 'allow_mobile_data' in _src('RelayClient.java')
       and 'chờ Wi-Fi (chưa cho phép dữ liệu di động)' in _src('RelayClient.java'))
 
+check("36 thẻ xác nhận dọn APK: hàng đợi bền, 3 lựa chọn, chờ Hào, "
+      "chọn xong mới làm, chống replay/trùng",
+      'aegis-confirm-queue.json' in _src('ConfirmCardQueue.java')
+      and 'already_chosen' in _src('ConfirmCardQueue.java')
+      and 'choice_not_in_card' in _src('ConfirmCardQueue.java')
+      and '/local/confirm-card' in _src('HttpServer.java')
+      and 'choiceRow' in _src('FloatingButton.java')
+      and 'needs_confirmation' in _src('ConfirmCardQueue.java'))
+
 print(f"\n{'ALL' if not failed else 'SOME'} FAULT DEVICE 0.9.112: "
       f"{len(passed)} PASS, {len(failed)} FAIL (no device touched)")
 for f in failed:
