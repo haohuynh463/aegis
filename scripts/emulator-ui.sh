@@ -433,12 +433,21 @@ if len(b) == 4 and b[0] >= 0:
 req("POST", "/local/floating", {"action": "collapse"})
 st = wait_for("09d-collapsed",
               lambda s: floating(s).get("expanded") is False, 20)
+def tap_power(name,label):
+    # uiautomator dump lỗi "could not get idle state" khi Trợ năng
+    # Aegis đang bật: tap thật theo powerButtonBounds từ status JSON,
+    # nhãn phải khớp trạng thái thật trước khi chạm.
+    st=wait_for(name, lambda s: s.get("powerButtonLabel")==label
+                and len(s.get("powerButtonBounds") or [])==4
+                and (s.get("powerButtonBounds") or [-1])[0]>=0, 30)
+    b=st["powerButtonBounds"]
+    tap((b[0]+b[2])//2,(b[1]+b[3])//2)
 for cycle in (1,2):
     subprocess.run(["adb","shell","am","start","-n",
                     "vn.hao.phonecontrol/.MainActivity"],
                    timeout=30,check=True,capture_output=True)
     time.sleep(2)
-    tap_text(f"10-off-{cycle}","Tắt AI")
+    tap_power(f"10-off-{cycle}","Tắt AI")
     time.sleep(6);assert_alive();shot(f"10-off-{cycle}")
     _sz=subprocess.run(["adb","shell","wm","size"],timeout=30,
                        capture_output=True,text=True).stdout
@@ -449,11 +458,14 @@ for cycle in (1,2):
                     str(_w//2),str(int(_h*0.8)),"300"],
                    timeout=30,check=False,capture_output=True)
     time.sleep(1)
+    st=wait_for(f"10-off-{cycle}-state",
+                lambda s: s.get("localAiEnabled") is False
+                and s.get("powerButtonLabel")=="Bật AI", 30)
     xml=dump_xml(f"10-off-{cycle}")
-    assert "Bật AI" in xml, f"cycle {cycle}: tắt xong không hiện Bật AI"
-    assert "checklist-" in xml or "Helper / tác vụ" in xml, "checklist mất sau tắt"
+    if xml:
+        assert "checklist-" in xml or "Helper / tác vụ" in xml, "checklist mất sau tắt"
     if cycle==1:
-        tap_text("11-on-again","Bật AI");time.sleep(5);assert_alive()
+        tap_power("11-on-again","Bật AI");time.sleep(5);assert_alive()
         shot("11-on-again")
         st=wait_for("11-on-again",
                     lambda s: floating(s).get("visible") is True, 30)

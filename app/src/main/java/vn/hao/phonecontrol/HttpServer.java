@@ -497,6 +497,12 @@ public class HttpServer {
                         .put("idleSafetyUnlockAt", AppState.idleSafetyUnlockAt);
                 o.put("mode", AppState.mode(ctx));
                 o.put("localAiEnabled", LocalAgent.enabled);
+                o.put("powerButtonLabel", MainActivity.powerButtonLabel);
+                o.put("powerButtonBounds", new org.json.JSONArray()
+                        .put(MainActivity.powerButtonBounds[0])
+                        .put(MainActivity.powerButtonBounds[1])
+                        .put(MainActivity.powerButtonBounds[2])
+                        .put(MainActivity.powerButtonBounds[3]));
                 o.put("architecture", "lead-playbook-local-executor");
                 AppState.audit(ctx, "STATUS", "");
                 return o;

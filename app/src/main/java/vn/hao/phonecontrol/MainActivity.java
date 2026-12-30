@@ -44,6 +44,10 @@ public class MainActivity extends Activity {
     private TextView heroState;
     private TextView heroSub;
     private Button powerButton;
+    // Bounds/nhãn nút nguồn cho status JSON: emulator tap thật theo
+    // bounds khi uiautomator dump lỗi idle state do Trợ năng đang bật.
+    static volatile int[] powerButtonBounds = new int[]{-1,-1,-1,-1};
+    static volatile String powerButtonLabel = "";
     private TextView statusCard;
     private TextView logCard;
     private LinearLayout securityCard;
@@ -1007,6 +1011,14 @@ public class MainActivity extends Activity {
                         + "Việc khó chuyển cho AI trên mây."
                 : "AI ngủ hẳn, không nhìn màn hình, không hao pin.");
         powerButton.setText(on ? "Tắt AI" : "Bật AI");
+        powerButtonLabel = on ? "Tắt AI" : "Bật AI";
+        powerButton.post(() -> {
+            int[] loc = new int[2];
+            powerButton.getLocationOnScreen(loc);
+            powerButtonBounds = new int[]{loc[0], loc[1],
+                    loc[0] + powerButton.getWidth(),
+                    loc[1] + powerButton.getHeight()};
+        });
         powerButton.setBackground(pillBg(on ? Color.rgb(226, 232, 240) : Color.rgb(248, 250, 252)));
 
         String battery = batteryText();
