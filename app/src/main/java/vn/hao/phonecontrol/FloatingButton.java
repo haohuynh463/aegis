@@ -1825,8 +1825,8 @@ public final class FloatingButton {
         if (systemPhaseActive) {
             // Xong một thao tác nhỏ không phải xong cả quy trình: chỉ ghi
             // nhật ký/hộp thoại, tuyệt đối không phát done/xanh lá.
-            if (epochOk) smallOp(ctx, "Xong thao tác nhỏ",
-                    smallOpLabel.isEmpty() ? remoteAgent() + " đã thao tác" : smallOpLabel,
+            if (epochOk) smallOp(ctx, smallOpLabel.isEmpty() ? remoteAgent() + " đã thao tác" : smallOpLabel,
+                    "",
                     false, 0, remoteAgent(), "");
             else if (!epochCancelled) smallOp(ctx, "Thao tác nhỏ bị kẹt",
                     epochFailure.isEmpty() ? smallOpLabel : epochFailure,
@@ -1860,8 +1860,8 @@ public final class FloatingButton {
             // Không có pha hệ thống cha thì đây cũng chỉ là một thao tác
             // nhỏ của Lead: ghi nhật ký rồi về Sẵn sàng, không xanh lá
             // "đã thao tác xong" sau từng lệnh (Hào chỉ lỗi 29/12/2026).
-            smallOp(ctx, "Xong thao tác nhỏ",
-                    smallOpLabel.isEmpty() ? remoteAgent() + " đã thao tác" : smallOpLabel,
+            smallOp(ctx, smallOpLabel.isEmpty() ? remoteAgent() + " đã thao tác" : smallOpLabel,
+                    "",
                     false, 0, remoteAgent(), "");
             event(ctx, "idle", "Sẵn sàng", "", "", 0, 0, 0, "", 0);
         }
@@ -2720,6 +2720,10 @@ public final class FloatingButton {
         // (đã xóa khi terminal áp) hay pha mới hơn; phoneOpBegin
         // lúc done/idle hiện nhãn lane mới. Pha chính nằm ở meta
         // agent/bước/%/giây.
+        if (!smallOpLabel.isEmpty()
+                && System.currentTimeMillis() - smallOpAtMs > 15000) {
+            smallOpLabel = ""; smallOpDetail = ""; smallOpAtMs = 0;
+        }
         int titleSource = AegisLogic.bubbleTitleSource(state,
                 displayPhaseSinceMs,
                 smallOpLabel.isEmpty() ? 0 : smallOpAtMs,
@@ -2747,7 +2751,12 @@ public final class FloatingButton {
         if (bubbleDetail.isEmpty()) bubbleDetail = waitForLabel;
         detailText.setText(bubbleDetail);
         detailText.setVisibility(bubbleDetail.isEmpty() ? View.GONE : View.VISIBLE);
-        String meta = metaText(phoneOpActive
+        // Nguyên tử một event: smallOp hiện thì meta chỉ của
+        // smallOp (agent + giây smallOp), không trộn %/bước/giây
+        // của pha hệ thống khác; phone-op tương tự.
+        String meta = showSmall
+                ? ((nowMs - smallOpAtMs) / 1000) + " s"
+                : metaText(phoneOpActive
                 ? AegisLogic.phoneOpIconSeconds(state, phaseResetMs,
                         phoneOpSinceMs, nowMs) * 1000L
                 : nowMs - phaseResetMs, true);
