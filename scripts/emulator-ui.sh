@@ -92,30 +92,26 @@ adb_t shell input tap "$PX" "$PY"
 sleep 5
 adb_t shell pidof "$PKG" >/dev/null || fail "process chết sau Bật AI"
 adb_t exec-out screencap -p > "$OUT/02-ai-on.png"
-# Bật thật chưa: dump phải thấy nút Tắt AI (tap hụt do cuộn
-# checklist thì chạm lại theo bounds mới, tối đa 3 lần).
+# Bật thật chưa: dump tươi (xóa file cũ trước, ghi log dump).
+# Dump fail/treo = chưa kết luận, KHÔNG retap nút toggle (retap
+# mù đảo Bật/Tắt); kênh độc lập token+/local/status phía dưới
+# assert floating.visible mới là cổng thật.
 AI_ON=0
 for attempt in 1 2 3; do
-  adb_t shell uiautomator dump /sdcard/window_dump.xml >/dev/null 2>&1 || true
-  adb_t pull /sdcard/window_dump.xml "$OUT/02-ai-on.xml" >/dev/null 2>&1 || true
-  if grep -q 'text="Tắt AI"' "$OUT/02-ai-on.xml" 2>/dev/null; then
-    AI_ON=1; break
+  adb_t shell pidof "$PKG" >/dev/null || fail "process chết sau Bật AI (xem logcat)"
+  adb_t shell rm -f /sdcard/window_dump.xml || true
+  rm -f "$OUT/02-ai-on.xml"
+  if adb_t shell uiautomator dump /sdcard/window_dump.xml >"$OUT/dump-ai-on.log" 2>&1 \
+      && adb_t pull /sdcard/window_dump.xml "$OUT/02-ai-on.xml" >>"$OUT/dump-ai-on.log" 2>&1 \
+      && [ -s "$OUT/02-ai-on.xml" ]; then
+    if grep -q 'text="Tắt AI"' "$OUT/02-ai-on.xml"; then AI_ON=1; break; fi
+    echo "dump tươi chưa thấy Tắt AI lần $attempt, chờ tiếp không retap"
+  else
+    echo "dump fail lần $attempt, chờ tiếp không retap (xem dump-ai-on.log)"
   fi
-  python3 - "$OUT/02-ai-on.xml" <<'PY' > "$OUT/tap-power.txt" || break
-import re, sys
-xml = open(sys.argv[1], encoding="utf-8").read()
-for m in re.finditer(r'text="Bật AI"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml):
-    x1, y1, x2, y2 = map(int, m.groups())
-    print((x1 + x2) // 2, (y1 + y2) // 2)
-    break
-else:
-    sys.exit(1)
-PY
-  read -r PX PY < "$OUT/tap-power.txt"
-  adb_t shell input tap "$PX" "$PY"
-  sleep 5
+  sleep 3
 done
-[ "$AI_ON" = "1" ] || fail "tap Bật AI không bật được AI (không thấy Tắt AI trong dump)"
+echo "AI_ON dump=$AI_ON (0 = dump không kết luận, status phía dưới quyết định)"
 
 # Token qua adb root (google_apis cho root) hoặc run-as;
 # không in token ra log, chỉ ghi kết quả root/id chẩn đoán.
