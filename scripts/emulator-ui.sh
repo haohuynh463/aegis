@@ -209,8 +209,8 @@ shot("07-processing-again")
 # Danh sách AI: đủ 7 Lead+6, mỗi thẻ có active/off rõ.
 agents = floating(st).get("agents") or []
 names = [a.get("agent") for a in agents]
-assert names == ["Lead", "Code-Android", "Code-Helper", "UI-Panel",
-                 "UI-Icon", "Debug-Logic", "Debug-Device"], names
+assert names == ["Lead", "Code-Main", "Code-Sup", "UI-Emulator",
+                 "UI-Device", "Debug-Emulator", "Debug-Device"], names
 assert all(isinstance(a.get("active"), bool) for a in agents), agents
 dbg = [a for a in agents if a["agent"] == "Debug-Device"][0]
 assert dbg["active"] is True, f"Debug-Device phải active: {dbg}"
