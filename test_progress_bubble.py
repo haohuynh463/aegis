@@ -222,6 +222,52 @@ for needle in (
         "synchronous_visibility_no_reflow_no_empty_action_row",
 ):
     check(f"static FB {needle[:48]}", needle in FB)
+# Bubble self-heal 0.9.117 (Debug-Emulator FAIL H1-H3 + UI churn):
+# position idempotent, lỗi bubble không nuốt, ensure probe/re-add
+# + gia hạn, cancel/alpha trước update, self-heal ~1s đúng 1 lần.
+for needle in (
+        "lastBubbleAttachError",
+        "bubbleSelfHealCount",
+        "lastBubbleSelfHealAction",
+        "private static void probeBubbleWindow()",
+        "private static String repairBubbleWindow(String reason)",
+        "private static void scheduleBubbleSelfHeal(final long intentId)",
+        "private static void extendBubbleWindow()",
+        "bubbleDetachIntentRecent",
+        "positionBubbleWindow(true)",
+        "if (unchanged && !force)",
+        '"BUBBLE_SELF_HEAL"',
+        '"BUBBLE_ATTACH_FAILED"',
+):
+    check(f"static bubble-heal {needle[:44]}", needle in FB)
+_show = FB[FB.index("private static void showDetailBubbleBriefly(long showMs)"):]
+_show = _show[:_show.index("private static void hideDetailBubbleNow")]
+check("show bubble cancel animator+alpha=1 trước update",
+      _show.index("bubbleRoot.animate().cancel()")
+      < _show.index("updateDetailBubble()")
+      and _show.index("bubbleRoot.setAlpha(1f)")
+      < _show.index("updateDetailBubble()")
+      and "scheduleBubbleSelfHeal(intentId)" in _show)
+_pos = FB[FB.index("private static void positionBubbleWindow(boolean force)"):]
+_pos = _pos[:_pos.index("private static String inferPhaseAgent")]
+check("position bubble idempotent không churn khi không đổi",
+      "bubbleParams.x == newX" in _pos
+      and "bubbleParams.y == newY" in _pos
+      and "bubbleParams.width == bubbleW" in _pos
+      and "bubbleParams.height == bubbleH" in _pos
+      and "childrenOk" in _pos
+      and _pos.index("if (unchanged && !force)")
+      < _pos.index("wm.updateViewLayout(bubbleRoot, bubbleParams)")
+      and "catch (Exception ignored) {}" not in _pos
+      and "lastBubbleAttachError" in _pos)
+check("addView bubble attach không nuốt lỗi",
+      "try { wm.addView(bubbleRoot, bubbleParams); } catch (Exception ignored) {}"
+      not in FB
+      and 'lastBubbleAttachError = "attach_addView:"' in FB)
+_ens = FB[FB.index("public static void ensureVisible"):]
+_ens = _ens[:_ens.index("public static String state()")]
+check("ensureVisible probe bubble cả nhánh giữ root",
+      _ens.count("probeBubbleWindow()") >= 3)
 check("không icon phụ/chữ cái agent/ghim cũ",
       "phoneOpView" not in FB and "bubblePinned()" not in FB
       and '"Aa"' not in FB and "substring(0, 1)" not in FB
