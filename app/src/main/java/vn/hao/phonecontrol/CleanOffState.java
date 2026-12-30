@@ -42,6 +42,47 @@ public final class CleanOffState {
     private static final String K_ROT_HAS = "clean_snapshot_rotation_has";
     private static final String K_BOOT_TAILSCALE_ON = "bootstrap_turned_tailscale_on";
     private static final String K_BOOT_PREV_VPN = "bootstrap_prev_vpn";
+    // Ownership Tailscale canonical duy nhất (0.9.115): Bootstrap,
+    // PrivilegeManager, CleanOff, biên nhận dùng chung một cờ bền.
+    static final String K_TS_OWNED = "tailscale_owned_by_aegis";
+    static final String K_TS_PREV = "tailscale_prev_vpn_snapshot";
+    static final String K_TS_PREV_HAS = "tailscale_prev_vpn_has";
+
+    /** Aegis có sở hữu lượt bật Tailscale hiện tại không (kể cả cờ
+     *  legacy bootstrap/helper của bản cũ chưa teardown). */
+    static boolean tailscaleOwned(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        return p.getBoolean(K_TS_OWNED, false)
+                || (p.getBoolean(K_BOOT_TAILSCALE_ON, false)
+                        && !p.getBoolean(K_BOOT_PREV_VPN, false))
+                || (p.getBoolean("helper_active", false)
+                        && p.getBoolean("helper_need_tailscale", false)
+                        && !p.getBoolean("helper_prev_vpn", false));
+    }
+    static boolean tailscalePrevHas(Context ctx) {
+        return prefs(ctx).getBoolean(K_TS_PREV_HAS, false);
+    }
+    static boolean tailscalePrevVpn(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        if (p.getBoolean(K_TS_PREV_HAS, false))
+            return p.getBoolean(K_TS_PREV, false);
+        return p.getBoolean(K_BOOT_PREV_VPN, false)
+                || p.getBoolean("helper_prev_vpn", false);
+    }
+    static void markTailscaleOwned(Context ctx) {
+        prefs(ctx).edit().putBoolean(K_TS_OWNED, true).apply();
+    }
+    static void clearTailscaleOwned(Context ctx) {
+        prefs(ctx).edit().putBoolean(K_TS_OWNED, false)
+                .putBoolean(K_BOOT_TAILSCALE_ON, false).apply();
+    }
+    /** Đích VPN sau tắt: owned -> tắt; không owned -> khớp prev. */
+    static boolean tailscaleTargetReached(Context ctx) {
+        boolean vpn = PrivilegeManager.vpnActive(ctx);
+        if (tailscaleOwned(ctx)) return !vpn;
+        if (tailscalePrevHas(ctx)) return vpn == tailscalePrevVpn(ctx);
+        return true;
+    }
 
     private static final ExecutorService LANE = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "aegis-clean-off");
@@ -103,8 +144,19 @@ public final class CleanOffState {
 
     /** Chụp trạng thái của Hào lúc Bật để Tắt khôi phục đúng (xoay màn hình). */
     public static void snapshotOnStart(Context ctx) {
+        // Chụp VPN của Hào lúc Bật để tắt khôi phục đúng; còn
+        // ownership lượt trước chưa teardown thì giữ prev cũ.
+        if (!tailscaleOwned(ctx)) {
+            prefs(ctx).edit()
+                    .putBoolean(K_TS_PREV, PrivilegeManager.vpnActive(ctx))
+                    .putBoolean(K_TS_PREV_HAS, true)
+                    .putBoolean(K_TS_OWNED, false).apply();
+        }
         RotationGuard.Snapshot s = RotationGuard.snapshot(ctx);
-        if (s == null) return;
+        if (s == null) {
+            prefs(ctx).edit().putBoolean(K_CLEAN_VERIFIED, false).apply();
+            return;
+        }
         prefs(ctx).edit()
                 .putBoolean(K_ROT_HAS, true)
                 .putInt(K_ROT_ACCEL, s.accelerometer)
@@ -163,7 +215,10 @@ public final class CleanOffState {
                 || getGlobal(ctx, "adb_wifi_enabled") != 0
                 || BankMode.isAccessibilityListed(ctx)
                 || p.getBoolean("helper_active", false)
-                || p.getBoolean(K_BOOT_TAILSCALE_ON, false)
+                || tailscaleOwned(ctx)
+                || (tailscalePrevHas(ctx) && tailscalePrevVpn(ctx)
+                        && !PrivilegeManager.vpnActive(ctx)
+                        && !LocalAgent.enabled)
                 || !freezeClean(ctx)
                 || NearRootManager.shellReady()
                 || !vdProbeOff || !vlmProbeOff
@@ -187,8 +242,13 @@ public final class CleanOffState {
             reasons.put("accessibility_listed");
         if (p.getBoolean("helper_active", false))
             reasons.put("helper_session_active");
-        if (p.getBoolean(K_BOOT_TAILSCALE_ON, false))
+        if (tailscaleOwned(ctx)) {
             reasons.put("tailscale_owned_by_aegis");
+            if (PrivilegeManager.vpnActive(ctx))
+                reasons.put("tailscale_still_on_owned_by_aegis");
+        } else if (tailscalePrevHas(ctx) && tailscalePrevVpn(ctx)
+                && !PrivilegeManager.vpnActive(ctx) && !LocalAgent.enabled)
+            reasons.put("tailscale_prev_on_not_restored");
         for (String pkg : new String[]{"com.aistra.hail", "com.termux"}) {
             JSONObject probe = NearRootManager
                     .packageFreezeProbe(ctx, pkg);
@@ -661,20 +721,39 @@ public final class CleanOffState {
                                 : "Chưa sạch cho ngân hàng, xem dòng ADB/Trợ năng"))
                     return;
                 if (!devOff) err.append("dev_adb_not_off_readback;");
-                // VPN: chỉ ngắt khi Aegis đã bật Tailscale; của Hào thì giữ.
+                // VPN canonical: Aegis sở hữu -> ngắt + đọc lại tắt
+                // thật mới xóa ownership; Hào bật sẵn -> giữ, bị tắt
+                // giữa phiên thì nối lại khôi phục prev.
                 if (stale(gen)) return;
                 SharedPreferences p = prefs(app);
-                boolean aegisTurnedVpnOn = p.getBoolean(K_BOOT_TAILSCALE_ON, false)
-                        && !p.getBoolean(K_BOOT_PREV_VPN, false);
+                boolean aegisTurnedVpnOn = tailscaleOwned(app);
+                boolean prevVpn = tailscalePrevVpn(app);
+                boolean prevHas = tailscalePrevHas(app);
                 if (aegisTurnedVpnOn && PrivilegeManager.vpnActive(app)) {
                     if (stale(gen)) return;
                     try {
                         Intent i = new Intent("com.tailscale.ipn.DISCONNECT_VPN");
                         i.setPackage(PrivilegeManager.PKG_TAILSCALE);
                         app.sendBroadcast(i);
-                    } catch (Exception ignored) {}
-                    // Broadcast async: chờ đọc lại VPN tắt thật tối đa 5s.
+                    } catch (Throwable ignored) {}
                     for (int i = 0; i < 20 && PrivilegeManager.vpnActive(app); i++) {
+                        if (stale(gen)) return;
+                        try { Thread.sleep(250); }
+                        catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                } else if (!aegisTurnedVpnOn && prevHas && prevVpn
+                        && !PrivilegeManager.vpnActive(app)
+                        && PrivilegeManager.isInstalled(app,
+                                PrivilegeManager.PKG_TAILSCALE)) {
+                    try {
+                        Intent i = new Intent("com.tailscale.ipn.CONNECT_VPN");
+                        i.setPackage(PrivilegeManager.PKG_TAILSCALE);
+                        app.sendBroadcast(i);
+                    } catch (Throwable ignored) {}
+                    for (int i = 0; i < 20 && !PrivilegeManager.vpnActive(app); i++) {
                         if (stale(gen)) return;
                         try { Thread.sleep(250); }
                         catch (InterruptedException e) {
@@ -685,25 +764,25 @@ public final class CleanOffState {
                 }
                 if (stale(gen)) return;
                 boolean vpnNow = PrivilegeManager.vpnActive(app);
-                boolean vpnDegraded = aegisTurnedVpnOn && vpnNow;
-                // VPN chưa ngắt thật thì giữ cờ sở hữu để lượt sau ngắt
-                // tiếp + biên nhận không coi là VPN của Hào; ngắt thật
-                // (hoặc không phải của Aegis) mới xóa cờ.
+                boolean vpnDegraded = aegisTurnedVpnOn ? vpnNow
+                        : (prevHas && prevVpn && !vpnNow);
                 synchronized (GEN_LOCK) {
                     if (stale(gen)) return;
-                    if (!vpnDegraded)
-                        p.edit().putBoolean(K_BOOT_TAILSCALE_ON, false)
-                                .apply();
+                    if (aegisTurnedVpnOn && !vpnNow) clearTailscaleOwned(app);
                 }
                 if (!markIfCurrent(gen, "tailscale",
                         vpnDegraded ? "degraded" : "off",
                         aegisTurnedVpnOn
                                 ? (vpnNow ? "Đã gửi ngắt VPN nhưng VPN vẫn còn nối (chưa kiểm chứng tắt)"
                                         : "VPN Aegis bật đã ngắt (kiểm chứng thật)")
-                                : (vpnNow ? "VPN của bạn giữ nguyên, Aegis không đụng"
-                                        : "VPN đã tắt (kiểm chứng thật)")))
+                                : prevHas && prevVpn
+                                        ? (vpnNow ? "VPN của bạn giữ nguyên/khôi phục (kiểm chứng thật)"
+                                                : "VPN của bạn chưa khôi phục được")
+                                        : (vpnNow ? "VPN của bạn giữ nguyên, Aegis không đụng"
+                                                : "VPN đã tắt (kiểm chứng thật)")))
                     return;
-                if (vpnDegraded) err.append("tailscale_still_on;");
+                if (vpnDegraded) err.append(aegisTurnedVpnOn
+                        ? "tailscale_still_on;" : "tailscale_prev_not_restored;");
                 if (stale(gen)) return;
                 // cleanVerified chỉ khi đọc lại thật đủ mọi mục nặng,
                 // không suy từ err rỗng một mình.
@@ -718,7 +797,9 @@ public final class CleanOffState {
                                 "virtual_display").optString("state"))
                         && "off".equals(ShutdownReceipt.probeItem(app,
                                 "vlm").optString("state"))
-                        && !p.getBoolean("helper_active", false);
+                        && !p.getBoolean("helper_active", false)
+                        && tailscaleTargetReached(app)
+                        && !tailscaleOwned(app);
                 synchronized (GEN_LOCK) {
                     if (stale(gen)) return;
                     p.edit().putBoolean(K_CLEAN_VERIFIED, clean)
