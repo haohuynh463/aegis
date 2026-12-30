@@ -300,6 +300,7 @@ Lead + Code2 (Android/icon/panel; helper/AI/playbook), UI2 (màn hình chính/b�
 - Thẻ pending: actionRow visibility phải gồm card pending; expand khôi phục thẻ sau cài đè; chỉ nút lựa chọn của thẻ, không Hủy yêu cầu thừa.
 - Roster canonical 30/12/2026: Lead + Code-Main (Android/panel/icon), Code-Sup (helper/relay/CleanOff), UI-Emulator (layout máy ảo), UI-Device (UI máy thật), Debug-Emulator (logic/emulator), Debug-Device (máy thật). Alias cũ Code-Android/Code-Helper/UI-Panel/UI-Icon/Debug-Logic tự migration trong canonicalAgentName, registry không mất dữ kiện.
 - Checkpoint tối đa 5 phút: mỗi vai báo bước con/đã xong/đang làm/tiếp/lỗi qua aegis_progress (icon/Nhật ký/Danh sách AI); quá 5 phút không checkpoint Lead ngắt nhịp báo kẹt, không chờ mù.
+- Bỏ Shizuku (Hào chốt 30/12/2026): shell UID2000 qua ADB không dây nhúng Aegis + Trợ năng + Termux; không ghép Shizuku nữa, checklist dòng ADB shell UID 2000, CleanOff tắt dev/ADB.
 
 - Actions PR5 run 52669246300 root cause (30/12/2026): emulator cài
   Success, mở MainActivity, LocalAgent.init AI tắt + isDirty (dev/ADB
@@ -309,3 +310,12 @@ Lead + Code2 (Android/icon/panel; helper/AI/playbook), UI2 (màn hình chính/b�
   snapshot (trước Bật tắt = 0/0/0 sạch; Hào/Lead bật sẵn = giữ,
   BankMode tự tắt vào ngân hàng); emulator không ghi adb_enabled/dev
   (harness giữ adbd), dirtyReasons *_not_restored khi lệch snapshot.
+- 30/12/2026 INCIDENT checkpoint + cắt cụt file: luồng im >5 phút nhiều lần,
+  bubble stale Bước1/2 0% hơn 30 phút, Danh sách AI sai agent; sửa
+  FloatingButton bằng index StringBuilder không scope xóa 1943 dòng, push
+  PR#5 (635a223) làm Actions javac 424 lỗi. Đã khôi phục từ parent 5824391,
+  áp lại phẫu thuật scope trong method + assert đoạn xóa. Máy ép:
+  scripts/checkpoint_watchdog.py (stale 300s emit stuck+ghi incident,
+  600s exit 2 Lead ngắt nhịp), quy tắc diffstat xóa >200 dòng dừng rà,
+  grep symbol chính + kích thước file trước push. Kế hoạch tốc độ:
+  prompts/speed-optimization.md.
