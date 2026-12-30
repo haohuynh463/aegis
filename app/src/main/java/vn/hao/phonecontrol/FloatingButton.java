@@ -375,7 +375,7 @@ public final class FloatingButton {
     private static volatile long journalLoadAttemptMs = 0;
     private static volatile int journalPersistedCount = 0;
     private static final int JOURNAL_KEEP = 200;
-    // Danh sách AI: AgentRegistry (Code-Android) là chủ duy nhất
+    // Danh sách AI: AgentRegistry (Code-Main) là chủ duy nhất
     // record/mốc thời gian, bền qua cài đè bằng aegis-agents-v2.txt
     // trong filesDir + migration aegis-agents.json cũ. Lead + đủ 6
     // subagent canonical luôn có hàng kể cả chưa có dữ kiện.
@@ -1743,7 +1743,7 @@ public final class FloatingButton {
     /** Trả token sở hữu của chính remote này; caller giữ token và đưa
      *  lại cho remoteEnd, kể cả khi nhiều remote chạy đồng thời. */
     /** Agent đang thao tác máy qua remote: agent của pha hệ thống
-     *  đang chạy (Debug/UI-Panel/...), rỗng mới là Lead. Không ghi
+     *  đang chạy (Debug/UI-Emulator/...), rỗng mới là Lead. Không ghi
      *  cứng Lead khi subagent đang làm (evidence 0.9.112). */
     private static String remoteAgent() {
         return systemPhaseActive && !systemPhaseAgent.isEmpty()
