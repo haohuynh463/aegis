@@ -509,6 +509,41 @@ check("27 registry source: persist nguyên tử filesDir mỗi update, load "
       "như REPORT 0.9.112")
 
 
+# 0.9.115 P0 crash tắt + Tailscale ownership + checklist luôn hiện.
+import pathlib as _pl
+_src=lambda n:(ROOT/'app/src/main/java/vn/hao/phonecontrol'/n).read_text()
+_crash=_src('CrashGuard.java');_app=_src('AegisApp.java')
+_man=(ROOT/'app/src/main/AndroidManifest.xml').read_text()
+_boot=_src('BootstrapManager.java');_clean=_src('CleanOffState.java')
+_main=_src('MainActivity.java');_priv=_src('PrivilegeManager.java')
+_rec=_src('ShutdownReceipt.java')
+check("31 crash tắt: CrashGuard ghi bằng chứng không nuốt crash, "
+      "AegisApp manifest, bước tắt cô lập Throwable",
+      'setDefaultUncaughtExceptionHandler' in _crash
+      and 'aegis-crash.json' in _crash and 'previous.uncaughtException' in _crash
+      and 'CrashGuard.install' in _app and 'android:name=".AegisApp"' in _man
+      and _boot.count('STOP_STEP_FAIL')>=4
+      and 'catch (Throwable e) { toast("Lỗi bật/tắt' in _main
+      and '"crash", CrashGuard.statusJson' in _boot)
+check("32 Tailscale ownership canonical: snapshot prev lúc bật, owned "
+      "chỉ khi nối thật, tắt ngắt+đọc lại, prev-on khôi phục, dirty rõ",
+      'tailscale_owned_by_aegis' in _clean
+      and 'tailscale_prev_vpn_snapshot' in _clean
+      and 'markTailscaleOwned' in _boot and 'markTailscaleOwned' in _priv
+      and 'tailscale_still_on_owned_by_aegis' in _clean
+      and 'tailscale_prev_on_not_restored' in _clean
+      and 'DISCONNECT_VPN' in _clean and 'CONNECT_VPN' in _clean
+      and 'tailscaleTargetReached(app)' in _clean
+      and 'CleanOffState.tailscaleOwned(app)' in _rec
+      and 'K_BOOT_TAILSCALE_ON, false' in _boot)
+check("33 checklist 14 dòng luôn hiện menu chính, đối soát probe thật, "
+      "không tự thu, lỗi/kẹt đúng dòng",
+      'powerPanel.setVisibility(View.VISIBLE);\n        powerExpanded = true;' in _main
+      and 'if (true) return;' in _main
+      and 'reconcileChecklist' in _boot and 'reconcileChecklist(this)' in _main
+      and 'checklist-' in _main and 'problemRow' in _main
+      and _boot.count('COMPONENTS.put(')==14)
+
 print(f"\n{'ALL' if not failed else 'SOME'} FAULT DEVICE 0.9.112: "
       f"{len(passed)} PASS, {len(failed)} FAIL (no device touched)")
 for f in failed:
