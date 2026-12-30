@@ -428,6 +428,9 @@ public final class PrivilegeManager {
         boolean aegisTurnedTailscaleOn = wasActive
                 && p.getBoolean(K_NEED_TAILSCALE, false)
                 && !p.getBoolean(K_PREV_VPN, false);
+        // Ownership canonical giữ nguyên tới khi CleanOff đọc lại
+        // VPN tắt thật mới xóa; broadcast async ở đây không đủ.
+        if (aegisTurnedTailscaleOn) CleanOffState.markTailscaleOwned(ctx);
         if (aegisTurnedTailscaleOn && vpnActive(ctx)) {
             try {
                 Intent i = new Intent("com.tailscale.ipn.DISCONNECT_VPN");
