@@ -211,6 +211,7 @@ public final class FloatingButton {
     // null + attach root thứ hai là sinh 2 icon/2 bubble (đo thật
     // 14:21 30/12/2026: FLOATING_ON hai lần cách nhau 16ms lúc Bật).
     private static volatile long attachPendingSinceMs = 0;
+    private static volatile long lastOwnerSwitchMs = 0;
     private static volatile int detachCount = 0;
     private static volatile boolean attachCounted = false;
     private static volatile int hideForCommandCount = 0;
@@ -566,11 +567,17 @@ public final class FloatingButton {
                 lastEnsureAction = "attach_pending_keep_root";
                 return;
             }
+            // Đang mở panel/thao tác máy: hoãn đổi owner/type overlay
+            // (detach+attach làm panel sập giữa chừng, emulator
+            // 09-panel-journal fail); thu panel xong ensure sau mới đổi.
             if (root.isAttachedToWindow()
-                    && !(AppState.accessibility != null
+                    && (expanded || phoneOpActive
+                            || System.currentTimeMillis()
+                                    - lastOwnerSwitchMs < 10000
+                            || !(AppState.accessibility != null
                             && (attachOwner != AppState.accessibility
                             || overlayType != WindowManager.LayoutParams
-                                    .TYPE_ACCESSIBILITY_OVERLAY))) {
+                                    .TYPE_ACCESSIBILITY_OVERLAY)))) {
                 if (root.getVisibility() != View.VISIBLE) {
                     root.setVisibility(View.VISIBLE);
                     root.setAlpha(1f);
@@ -584,6 +591,7 @@ public final class FloatingButton {
                 // 29/12/2026: status visible, dumpsys không có cửa sổ, icon
                 // mất ở Hail/home/Termux). Gắn lại bằng service hiện tại.
                 lastEnsureAction = "reattach_accessibility_owner_changed";
+                lastOwnerSwitchMs = System.currentTimeMillis();
                 detach();
                 attach(appContext);
                 return;
@@ -594,6 +602,7 @@ public final class FloatingButton {
                 // và rơi vào application overlay (HyperOS ẩn trong Cài đặt).
                 // Watchdog đổi lại sang accessibility overlay ngay khi nối.
                 lastEnsureAction = "switch_to_accessibility_overlay";
+                lastOwnerSwitchMs = System.currentTimeMillis();
                 detach();
                 attach(appContext);
                 return;

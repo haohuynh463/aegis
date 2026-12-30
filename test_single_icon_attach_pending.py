@@ -62,5 +62,7 @@ check("active window 360s checkpoint+grace", "AGENT_ACTIVE_MS = 360000L" in AL)
 check("stale khung riêng tách Đang làm",
       "detailStale.setText(\"Dữ kiện cũ" in FB
       and 'detailText.setText("Dữ kiện cũ' not in FB)
+check("hoãn đổi owner khi panel mở/thao tác + cooldown",
+      "expanded || phoneOpActive" in FB and "lastOwnerSwitchMs" in FB)
 print(f"{sum(results)}/{len(results)} đạt")
 sys.exit(0 if all(results) else 1)
