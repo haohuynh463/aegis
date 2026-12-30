@@ -57,6 +57,11 @@ public final class FloatingButton {
     private static View panelDivider;
     private static FrameLayout inputRowView;
     private static WindowManager.LayoutParams bubbleParams;
+    // Chiều cao nội dung bubble (body) tách khỏi chiều cao cửa sổ
+    // WM: cửa sổ không co khi đang hiện (shrink 200->132 làm frame
+    // WM rỗng global=False, Debug FAIL 05-done PR#6), body giữ
+    // đúng bubbleH; diag bubbleContentHeight đối chiếu 2 giá trị.
+    private static volatile int bubbleContentHeight = 0;
     private static String bubbleChildrenDockSide = "";
     private static volatile String dockSide = "right";
     private static volatile int savedIconY = -1;
@@ -942,6 +947,7 @@ public final class FloatingButton {
             .put("bubbleParamsY", bubbleParams == null ? -1 : bubbleParams.y)
             .put("bubbleParamsWidth", bubbleParams == null ? -1 : bubbleParams.width)
             .put("bubbleParamsHeight", bubbleParams == null ? -1 : bubbleParams.height)
+            .put("bubbleContentHeight", bubbleContentHeight)
             .put("bubbleLocationOnScreen", bubbleLocationJson())
             .put("bubbleGlobalRect", bubbleGlobalRectJson())
             .put("bubbleAutoHidePolicy", "never_pinned_show_on_phase_change_or_single_tap_auto_hide_3500ms_done_4500ms_fade_600ms_double_tap_panel_hides_immediately_drag_never_shows")
@@ -3055,6 +3061,14 @@ public final class FloatingButton {
             bubbleArrow.setText("right".equals(dockSide) ? "\u25B6" : "\u25C0");
         }
         if (!show) {
+            // Ẩn là điểm duy nhất được co cửa sổ: reset height về
+            // WRAP_CONTENT chỉ ghi params, KHÔNG updateViewLayout
+            // (cửa sổ đang GONE; lần hiện sau windowH tính lại từ
+            // bubbleH). Co cửa sổ khi đang hiện làm frame WM rỗng
+            // global=False (Debug FAIL 05-done PR#6).
+            if (bubbleParams != null)
+                bubbleParams.height =
+                        WindowManager.LayoutParams.WRAP_CONTENT;
             if ("idle".equals(state)) {
                 detailTitle.setText("Sẵn sàng"); detailText.setText(""); detailMeta.setText("");
             }
@@ -3307,9 +3321,18 @@ public final class FloatingButton {
         // ở pha done (rootWH=0x132, bubble VISIBLE/alpha 1 nhưng
         // globalVisible=false, emulator 30/12/2026) dù bubbleScroll
         // đã exact-width. Đặt đúng bubbleW đã tính cho dock.
+        // Cửa sổ WM KHÔNG co khi đang hiện: shrink 200->132 làm
+        // frame WM rỗng global=False (Debug FAIL 05-done PR#6).
+        // windowH = max(height hiện tại, bubbleH) chỉ tăng trong
+        // một lần hiện; body giữ bubbleH; ẩn mới reset
+        // WRAP_CONTENT (updateDetailBubble nhánh !show).
+        // bubbleParams.height âm (WRAP_CONTENT sau ẩn) -> windowH
+        // = bubbleH của lần hiện mới.
+        int windowH = Math.max(bubbleParams.height, bubbleH);
+        bubbleContentHeight = bubbleH;
         int newY = Math.max(dp(base, 4), Math.min(
-                params.y + dp(base, 32) - bubbleH / 2,
-                Math.max(dp(base, 4), screenH - bubbleH - dp(base, 4))));
+                params.y + dp(base, 32) - windowH / 2,
+                Math.max(dp(base, 4), screenH - windowH - dp(base, 4))));
         View bubbleBody = bubbleScroll != null ? bubbleScroll : detailBubble;
         boolean childrenOk = dockSide.equals(bubbleChildrenDockSide)
                 && bubbleBody.getParent() == bubbleRoot
@@ -3322,7 +3345,7 @@ public final class FloatingButton {
         boolean unchanged = bubbleParams.x == newX
                 && bubbleParams.y == newY
                 && bubbleParams.width == bubbleW
-                && bubbleParams.height == bubbleH
+                && bubbleParams.height == windowH
                 && bubbleParams.gravity
                         == (Gravity.TOP | Gravity.START)
                 && childrenOk;
@@ -3336,7 +3359,7 @@ public final class FloatingButton {
         bubbleParams.x = newX;
         bubbleParams.y = newY;
         bubbleParams.width = bubbleW;
-        bubbleParams.height = bubbleH;
+        bubbleParams.height = windowH;
         // Thứ tự con chỉ đổi khi dock đổi phía; LayoutParams con
         // chỉ đặt lại khi kích thước thật sự đổi (hoặc force sửa).
         if (!dockSide.equals(bubbleChildrenDockSide)

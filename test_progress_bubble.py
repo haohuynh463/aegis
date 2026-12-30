@@ -254,12 +254,33 @@ check("position bubble idempotent không churn khi không đổi",
       "bubbleParams.x == newX" in _pos
       and "bubbleParams.y == newY" in _pos
       and "bubbleParams.width == bubbleW" in _pos
-      and "bubbleParams.height == bubbleH" in _pos
+      and "bubbleParams.height == windowH" in _pos
       and "childrenOk" in _pos
       and _pos.index("if (unchanged && !force)")
       < _pos.index("wm.updateViewLayout(bubbleRoot, bubbleParams)")
       and "catch (Exception ignored) {}" not in _pos
       and "lastBubbleAttachError" in _pos)
+# Regression PR#6 FAIL 05-done vòng 2: shrink cửa sổ bubble
+# 200->132 khi đang hiện làm frame WM rỗng global=False. Cửa sổ
+# chỉ tăng trong một lần hiện (windowH=max(height,bubbleH)),
+# newY theo windowH, body giữ bubbleH, ẩn mới reset
+# WRAP_CONTENT không updateViewLayout, diag bubbleContentHeight.
+check("bubble window không co khi hiện, body giữ bubbleH",
+      "int windowH = Math.max(bubbleParams.height, bubbleH);" in _pos
+      and "bubbleParams.height = windowH;" in _pos
+      and "bubbleParams.height = bubbleH;" not in _pos
+      and "params.y + dp(base, 32) - windowH / 2" in _pos
+      and "screenH - windowH - dp(base, 4)" in _pos
+      and "bubbleBody.getLayoutParams().height == bubbleH" in _pos
+      and "new LinearLayout.LayoutParams(bubbleContentW, bubbleH)" in _pos
+      and "bubbleContentHeight = bubbleH;" in _pos
+      and '.put("bubbleContentHeight", bubbleContentHeight)' in FB)
+_upd = FB[FB.index("private static void updateDetailBubble()"):]
+_upd = _upd[:_upd.index("int color = stateColor(state);")]
+check("ẩn bubble reset height WRAP_CONTENT không updateViewLayout",
+      "bubbleParams.height =\n                        WindowManager.LayoutParams.WRAP_CONTENT;"
+      in _upd
+      and "wm.updateViewLayout" not in _upd)
 # Regression PR#6 emulator FAIL 05-done (Debug-Emulator):
 _ext = FB[FB.index("private static void extendBubbleWindow()"):]
 _ext = _ext[:_ext.index("private static void auditBubble")]
