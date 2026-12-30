@@ -414,6 +414,11 @@ b = floating(st).get("cancelButtonBounds") or []
 if len(b) == 4 and b[0] >= 0:
     tap((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
     time.sleep(2)
+# Đóng panel nổi trước khi chạm nút nguồn trong MainActivity:
+# panel mở che màn hình chính, dump không thấy nút Tắt AI.
+req("POST", "/local/floating", {"action": "collapse"})
+st = wait_for("09d-collapsed",
+              lambda s: floating(s).get("expanded") is False, 20)
 for cycle in (1,2):
     subprocess.run(["adb","shell","am","start","-n",
                     "vn.hao.phonecontrol/.MainActivity"],
