@@ -67,6 +67,7 @@ public final class ConfirmCardQueue {
         return new JSONObject().put("ok", true).put("card", card);
     }
     public static synchronized JSONObject pending(Context ctx) {
+        if (ctx == null) return null;
         try {
             JSONArray q = load(ctx).optJSONArray("queue");
             if (q != null) for (int i = 0; i < q.length(); i++) {
