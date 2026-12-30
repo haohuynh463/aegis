@@ -385,14 +385,23 @@ print("EMULATOR-UI PASS playbook tổng quát: Messenger/tap/Cài đặt/"
 # P0 regression tắt -> bật -> tắt: process sống, không crash lặp,
 # checklist vẫn hiện, nút đổi đúng trạng thái thật.
 def dump_xml(name):
-    subprocess.run(["adb","shell","uiautomator","dump","/sdcard/window_dump.xml"],
-                   timeout=30, check=False, capture_output=True)
-    subprocess.run(["adb","pull","/sdcard/window_dump.xml",f"{OUT}/{name}.xml"],
-                   timeout=30, check=False, capture_output=True)
-    try:
-        return open(f"{OUT}/{name}.xml",encoding="utf-8",errors="ignore").read()
-    except FileNotFoundError:
-        return ""
+    import os as _os
+    for _try in range(3):
+        try: _os.remove(f"{OUT}/{name}.xml")
+        except FileNotFoundError: pass
+        r=subprocess.run(["adb","shell","uiautomator","dump","/sdcard/window_dump.xml"],
+                       timeout=30, check=False, capture_output=True, text=True)
+        subprocess.run(["adb","pull","/sdcard/window_dump.xml",f"{OUT}/{name}.xml"],
+                       timeout=30, check=False, capture_output=True)
+        try:
+            data=open(f"{OUT}/{name}.xml",encoding="utf-8",errors="ignore").read()
+            if data.strip(): return data
+        except FileNotFoundError:
+            pass
+        with open(f"{OUT}/dump-retry.log","a",encoding="utf-8") as fh:
+            fh.write(f"{name} try={_try} rc={r.returncode} out={r.stdout!r} err={r.stderr!r}\n")
+        time.sleep(2)
+    return ""
 def tap_text(name,label,deadline=60):
     import re as _re
     end=time.time()+deadline
@@ -402,7 +411,12 @@ def tap_text(name,label,deadline=60):
         if m:
             x1,y1,x2,y2=map(int,m.groups());tap((x1+x2)//2,(y1+y2)//2);return xml
         # nút có thể dưới fold: vuốt lên rồi thử lại
-        subprocess.run(["adb","shell","input","swipe","500","1600","500","700","300"],
+        _sz=subprocess.run(["adb","shell","wm","size"],timeout=30,
+                           capture_output=True,text=True).stdout
+        _m=_re.search(r"(\d+)x(\d+)",_sz)
+        _w,_h=(int(_m.group(1)),int(_m.group(2))) if _m else (1080,2400)
+        subprocess.run(["adb","shell","input","swipe",str(_w//2),str(int(_h*0.8)),
+                        str(_w//2),str(int(_h*0.35)),"300"],
                        timeout=30,check=False,capture_output=True)
         time.sleep(1)
     raise SystemExit(f"EMULATOR-UI FAIL: không thấy nút {label}")
@@ -426,7 +440,13 @@ for cycle in (1,2):
     time.sleep(2)
     tap_text(f"10-off-{cycle}","Tắt AI")
     time.sleep(6);assert_alive();shot(f"10-off-{cycle}")
-    subprocess.run(["adb","shell","input","swipe","500","700","500","1800","300"],
+    _sz=subprocess.run(["adb","shell","wm","size"],timeout=30,
+                       capture_output=True,text=True).stdout
+    import re as _re2
+    _m=_re2.search(r"(\d+)x(\d+)",_sz)
+    _w,_h=(int(_m.group(1)),int(_m.group(2))) if _m else (1080,2400)
+    subprocess.run(["adb","shell","input","swipe",str(_w//2),str(int(_h*0.35)),
+                    str(_w//2),str(int(_h*0.8)),"300"],
                    timeout=30,check=False,capture_output=True)
     time.sleep(1)
     xml=dump_xml(f"10-off-{cycle}")
