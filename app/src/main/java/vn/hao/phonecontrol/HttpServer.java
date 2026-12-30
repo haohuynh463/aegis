@@ -408,6 +408,8 @@ public class HttpServer {
         switch (route) {
             case "GET /status": case "GET /local/status": case "GET /log":
             case "POST /local/floating": case "POST /local/progress":
+            case "POST /local/confirm-card":
+            case "POST /local/confirm-card/choice":
                 return false;
             case "POST /local/playbook":
                 // trigger/run tự phát sự kiện chi tiết; upsert/delete là
@@ -610,6 +612,7 @@ public class HttpServer {
                 st.put("bankMode", BankMode.status(ctx));
                 st.put("privileges", PrivilegeManager.status(ctx));
                 st.put("bootstrap", BootstrapManager.status(ctx));
+                st.put("confirmCards", ConfirmCardQueue.statusJson(ctx));
                 st.put("executor", new JSONObject().put("planEndpoint","POST /local/plan")
                     .put("batchPreplan",true).put("uiTreeCacheHits",ControlAccessibilityService.cacheHits)
                     .put("uiTreeCacheMisses",ControlAccessibilityService.cacheMisses)
@@ -695,6 +698,13 @@ public class HttpServer {
                             .put("progressRejected", true);
                 } else out.put("ok", true);
                 return out;
+            }
+            case "POST /local/confirm-card": {
+                return ConfirmCardQueue.enqueue(ctx, json);
+            }
+            case "POST /local/confirm-card/choice": {
+                return ConfirmCardQueue.choose(ctx,
+                        json.optString("id", ""), json.optString("choice", ""));
             }
             case "POST /local/download-models": {
                 return ModelDownloader.start(ctx);
