@@ -1665,7 +1665,10 @@ public final class FloatingButton {
     public static synchronized long eventIfIdle(Context ctx, String s, String title,
             String detail, String waitFor) {
         ensureVisible(ctx);
-        if ("idle".equals(state) || "done".equals(state) || "cancelled".equals(state)
+        // done/cancelled đang giữ 4,5 giây cho Hào đọc kết quả:
+        // helper transient không được cướp pha/bubble, chỉ vào
+        // smallOp/Nhật ký như khi đang có pha chính.
+        if ("idle".equals(state)
                 || ("retrying".equals(state) && executionStepTotal == 0)) {
             return event(ctx, s, title, detail, waitFor, 0, 0, 0, "", 0);
         } else {
@@ -2716,7 +2719,10 @@ public final class FloatingButton {
         stateSinceMs = now;
         phaseResetMs = now;
         lastProgressMs = now;
-        if ("idle".equals(state) || "done".equals(state) || "cancelled".equals(state) || "retrying".equals(state)) {
+        // done/cancelled đang giữ kết quả: relay nối lại chỉ ghi
+        // vào detail/bubble hiện tại (nhánh else), không phát
+        // helper_on đè mất done trước 4,5 giây.
+        if ("idle".equals(state) || "retrying".equals(state)) {
             long token = event(ctx, "helper_on", "Relay đã nối lại", "Lead đánh thức được", "", 0, 0, 0, "", 0);
             // Relay nối lại không phải lane thao tác máy thật: chỉ gỡ token
             // helper_on này, lane thật khác vẫn giữ cờ/icon phụ.
@@ -4757,6 +4763,13 @@ public final class FloatingButton {
             wm.addView(container, params);
             try { wm.addView(bubbleRoot, bubbleParams); } catch (Exception ignored) {}
             refreshSingleIcon();
+            // Reattach giữa cửa sổ bubble đang hiện (vd đổi owner
+            // Trợ năng lúc done giữ): bubbleRoot/detailBubble mới
+            // mặc định GONE, phải khôi phục đúng trạng thái đang
+            // hiện theo bubbleShownAtMs/bubbleAutoHidden hiện tại,
+            // không reset đồng hồ giữ. updateDetailBubble tự ẩn
+            // nếu đã quá cửa sổ/idle/panel mở.
+            main.post(FloatingButton::updateDetailBubble);
             attachCount++; attachCounted = true;
             lastAttachError = "";
             AppState.audit(ctx, "FLOATING_ON", "type=" + overlayType);

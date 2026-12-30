@@ -192,14 +192,31 @@ def floating(st):
 def wait_for(name, pred, deadline_s=60):
     end = time.time() + deadline_s
     last = None
+    seen = []
     while time.time() < end:
+        t0 = time.time()
         try:
             last = status(name)
+            fl = floating(last)
+            key = (fl.get("state"), fl.get("visible"),
+                   fl.get("detailBubbleVisible"),
+                   fl.get("bubbleAutoHidden"), fl.get("attachCount"))
+            if not seen or seen[-1][1] != key:
+                seen.append((round(t0, 3), key,
+                             round(time.time() - t0, 3)))
+                print(f"wait {name}: state={key[0]} visible={key[1]} "
+                      f"bubble={key[2]} autoHidden={key[3]} "
+                      f"attach={key[4]} status_s={seen[-1][2]}",
+                      flush=True)
             if pred(last):
                 return last
         except Exception as e:
             last = {"error": type(e).__name__}
-        time.sleep(1)
+            print(f"wait {name}: status error {type(e).__name__} "
+                  f"after {time.time() - t0:.3f}s", flush=True)
+        # Poll 0,25s: cửa sổ done chỉ 4,5s, poll 1s + status chậm
+        # có thể lỡ hẳn done dù bubble đã hiện đúng.
+        time.sleep(0.25)
     fl = (last or {}).get("floating") or {}
     keys = ("visible", "rootAttached", "state", "detailBubbleVisible",
             "bubbleRootAttached", "bubbleRootVisibility",
@@ -224,6 +241,12 @@ def progress(state, title, detail, done, nxt, step, completed):
         "progressSession": SESSION, "progressSeq": seq,
         "timeoutMs": 180000})
     assert out.get("ok"), f"progress {state} bị từ chối: {out}"
+    fl = out.get("floating") or {}
+    print(f"progress {state}: floating state={fl.get('state')} "
+          f"visible={fl.get('visible')} "
+          f"bubble={fl.get('detailBubbleVisible')} "
+          f"autoHidden={fl.get('bubbleAutoHidden')} "
+          f"attach={fl.get('attachCount')}", flush=True)
     return out
 
 def shot(name):

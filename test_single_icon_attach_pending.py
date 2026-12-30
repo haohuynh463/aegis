@@ -64,5 +64,20 @@ check("stale khung riêng tách Đang làm",
       and 'detailText.setText("Dữ kiện cũ' not in FB)
 check("hoãn đổi owner khi panel mở/thao tác + cooldown",
       "expanded || phoneOpActive" in FB and '!"idle".equals(state)' in FB and "lastOwnerSwitchMs" in FB)
+event_if_idle = segment(FB, "public static synchronized long eventIfIdle",
+                        "private static long defaultTimeout")
+check("done/cancelled giữ không bị helper cướp pha",
+      '"done".equals(state)' not in event_if_idle
+      and '"cancelled".equals(state)' not in event_if_idle)
+relay = segment(FB, "public static synchronized void noteRelayReconnected",
+                "private static void showDetailBubbleBriefly()")
+check("relay nối lại không đè done/cancelled",
+      '"done".equals(state)' not in relay
+      and '"cancelled".equals(state)' not in relay)
+check("reattach khôi phục bubble đang hiện",
+      "main.post(FloatingButton::updateDetailBubble)" in attach)
+emu = (ROOT / "scripts/emulator-ui.sh").read_text(encoding="utf-8")
+check("emulator poll 0,25s trong cửa sổ done 4,5s",
+      "time.sleep(0.25)" in emu and "wait {name}" in emu)
 print(f"{sum(results)}/{len(results)} đạt")
 sys.exit(0 if all(results) else 1)
