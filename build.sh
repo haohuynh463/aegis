@@ -22,13 +22,13 @@ WORK="$ROOT/build-work"
 APK="$OUT/phone-control-debug.apk"
 
 # Progress canonical (aegis_progress.py): mỗi bước build tự phát
-# agent=Code-Android + bước/% kiểm chứng lên icon/bubble, không nhớ gửi tay.
+# agent=Code-Main + bước/% kiểm chứng lên icon/bubble, không nhớ gửi tay.
 # Lỗi progress chỉ log, không chặn build. AEGIS_PROGRESS=0 tắt phát
 # khi Hào/Lead cấm chạm máy trong đợt (vd chờ UI->Debug đạt).
 BUILD_STEP=0
 progress() { # step completed title
   BUILD_STEP="$1"
-  python3 "$ROOT/aegis_progress.py" emit --agent Code-Android --state processing \
+  python3 "$ROOT/aegis_progress.py" emit --agent Code-Main --state processing \
     --title "$3" --detail "Build APK 0.9.115 (versionCode 139): $3" \
     --done-detail "Đã xong $2/6 bước build" \
     --next-detail "Bước build tiếp theo hoặc UI/Debug kiểm" \
@@ -38,7 +38,7 @@ progress() { # step completed title
 }
 progress_fail() {
   code=$?
-  python3 "$ROOT/aegis_progress.py" emit --agent Code-Android --state stuck \
+  python3 "$ROOT/aegis_progress.py" emit --agent Code-Main --state stuck \
     --title "Build APK bị kẹt" --detail "Bước $BUILD_STEP/6 thoát mã $code" \
     --next-detail "Đọc log build, sửa lỗi rồi build lại" \
     --step "$BUILD_STEP" --total 6 \
