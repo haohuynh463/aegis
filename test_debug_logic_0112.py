@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Debug-Logic (5/6) — test độc lập timebox cho lỗi 0.9.112 còn mở.
+"""Debug-Emulator (5/6) — test độc lập timebox cho lỗi 0.9.112 còn mở.
 
 Phạm vi (Hào/Lead giao 30/12/2026): registry đủ Lead+6 bền qua cài
 đè/restart, panel hết lệch/cắt/wrap (layout bounds), bubbleBounds
@@ -115,7 +115,7 @@ prog_two = all(sum(1 for s in prog_agents if s == r
 case("registry_progress_accepts_6_subagents", prog_two,
      f"aegis_progress.AGENTS={prog_agents} (aegis_progress.py:"
      f"{line_of(PROGRESS, 'AGENTS =')}); thiếu tên Code-2/UI-2/Debug-2"
-     " (Code-Android/Code-Helper/UI-Panel/UI-Icon/Debug-Logic/Debug-Device)"
+     " (Code-Main/Code-Sup/UI-Emulator/UI-Device/Debug-Emulator/Debug-Device)"
      " thì validator trả 'agent lạ', registry không bao"
      " giờ có dữ kiện của 3 vai đó")
 
