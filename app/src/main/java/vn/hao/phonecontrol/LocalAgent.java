@@ -311,7 +311,8 @@ public final class LocalAgent {
                 continue;
             }
             if (a11y.findNodeByText(root, w.text.toLowerCase()) != null) {
-                // Chữ vừa xuất hiện: chạm ngay tại máy, đo phản ứng từ sự kiện.
+                FloatingButton.event(ctx, "executing", "Đang chạm chữ vừa xuất hiện",
+                        w.text, "Aegis", 0, 0, 0, "", 0);
                 try {
                     JSONObject r = a11y.tapText(w.text);
                     w.fired = r.optBoolean("ok");
@@ -350,10 +351,11 @@ public final class LocalAgent {
         }
         for (String text : dismissTexts) {
             if (a11y.findNodeByText(root, text.toLowerCase()) != null) {
+                FloatingButton.event(ctx, "executing", "Đang đóng hộp thoại quen",
+                        text, "Aegis", 0, 0, 0, "", 0);
                 try {
                     JSONObject r = a11y.tapText(text);
                     if (r.optBoolean("ok")) {
-                        FloatingButton.eventIfIdle(ctx, "executing", "Đang đóng hộp thoại quen", text, "");
                         dismissCount++;
                         lastDismiss = text;
                         AppState.audit(ctx, "LOCAL_DISMISS_DIALOG", text);
@@ -392,6 +394,15 @@ public final class LocalAgent {
         switch (action) {
             case "open_app": {
                 String pkg = req.getString("package");
+                if ("moe.shizuku.privileged.api".equals(pkg)
+                        || "com.aistra.hail".equals(pkg)) {
+                    FloatingButton.event(ctx, "stuck", "Đã chặn mở helper đã bỏ",
+                            pkg, "Aegis", 0, 0, 0,
+                            "helper_removed_no_shizuku_hail", 0);
+                    return out.put("ok", false)
+                            .put("error", "helper_removed_no_shizuku_hail")
+                            .put("package", pkg);
+                }
                 FloatingButton.eventPreserveStep(ctx, "waiting_app", "Đang mở app", pkg,
                         "Chờ app/màn hình đổi", "", timeoutMs + 15000);
                 Intent intent = ctx.getPackageManager().getLaunchIntentForPackage(pkg);

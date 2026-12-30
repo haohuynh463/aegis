@@ -556,16 +556,36 @@ public class HttpServer {
             }
             case "POST /open-app": {
                 String pkg = json.getString("package");
-                AppState.audit(ctx, "OPEN_APP", pkg);
-                PackageManager pm = ctx.getPackageManager();
-                Intent intent = pm.getLaunchIntentForPackage(pkg);
-                if (intent == null) {
-                    return new JSONObject().put("ok", false).put("_httpStatus", 404)
-                            .put("error", "package_not_found_or_no_launcher");
+                // P0 30/12: icon bắt buộc TRƯỚC mọi phone-op;
+                // Shizuku/Hail đã bỏ, cấm mở/ghép lại.
+                if ("moe.shizuku.privileged.api".equals(pkg)
+                        || "com.aistra.hail".equals(pkg)) {
+                    AppState.audit(ctx, "OPEN_APP_BLOCKED_REMOVED", pkg);
+                    return new JSONObject().put("ok", false)
+                            .put("_httpStatus", 403)
+                            .put("error", "helper_removed_no_shizuku_hail")
+                            .put("package", pkg);
                 }
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(intent);
-                return new JSONObject().put("ok", true).put("package", pkg);
+                long opToken = FloatingButton.phoneOpBegin(
+                        "Đang mở ứng dụng", 60000);
+                try {
+                    FloatingButton.eventIfIdle(ctx, "helper_on",
+                            "Đang mở ứng dụng", pkg, "");
+                    AppState.audit(ctx, "OPEN_APP", pkg);
+                    PackageManager pm = ctx.getPackageManager();
+                    Intent intent = pm.getLaunchIntentForPackage(pkg);
+                    if (intent == null) {
+                        return new JSONObject().put("ok", false)
+                                .put("_httpStatus", 404)
+                                .put("error", "package_not_found_or_no_launcher");
+                    }
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(intent);
+                    return new JSONObject().put("ok", true)
+                            .put("package", pkg);
+                } finally {
+                    FloatingButton.phoneOpFinished(opToken);
+                }
             }
             case "POST /idle": {
                 boolean on = json.optBoolean("on", true);
@@ -863,14 +883,31 @@ public class HttpServer {
         switch (type) {
             case "open_app": {
                 String pkg = st.getString("package");
-                Intent intent = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
-                if (intent == null) {
+                if ("moe.shizuku.privileged.api".equals(pkg)
+                        || "com.aistra.hail".equals(pkg)) {
                     return new JSONObject().put("ok", false)
-                            .put("error", "package_not_found_or_no_launcher").put("package", pkg);
+                            .put("error", "helper_removed_no_shizuku_hail")
+                            .put("package", pkg);
                 }
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(intent);
-                return new JSONObject().put("ok", true).put("package", pkg);
+                long opToken = FloatingButton.phoneOpBegin(
+                        "Đang mở ứng dụng", 60000);
+                try {
+                    FloatingButton.eventIfIdle(ctx, "helper_on",
+                            "Đang mở ứng dụng", pkg, "");
+                    Intent intent = ctx.getPackageManager()
+                            .getLaunchIntentForPackage(pkg);
+                    if (intent == null) {
+                        return new JSONObject().put("ok", false)
+                                .put("error", "package_not_found_or_no_launcher")
+                                .put("package", pkg);
+                    }
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(intent);
+                    return new JSONObject().put("ok", true)
+                            .put("package", pkg);
+                } finally {
+                    FloatingButton.phoneOpFinished(opToken);
+                }
             }
             case "wait": {
                 long ms = Math.max(0, Math.min(st.optLong("ms", 0), 30000));

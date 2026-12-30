@@ -553,10 +553,10 @@ check("6b BankMode.GATE enter/exit/restore + openApp/restore nguyên tử",
       and BM.count("synchronized (GATE)") >= 3
       and "synchronized (BankMode.GATE)" in PM
       and PM.count("synchronized (BankMode.GATE)") >= 3)
-check("6b helperFreeze/hail check bank giữa các bước",
+check("6b helperFreeze check bank + hail đã bỏ",
       NR.count("bank_mode_active_unfreeze_blocked") >= 3
       and "bank_mode_active_freeze_blocked" in NR
-      and "bank_mode_active_hail_blocked" in NR)
+      and "hail_removed_use_helper_freeze_adb_embedded" in NR)
 
 # 7 đảo khóa/journal phụ quarantine/fsync thư mục/cleanVerified freeze
 check("7b phá đảo khóa CleanOff-Bootstrap thứ tự Bootstrap->GEN",

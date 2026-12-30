@@ -117,7 +117,7 @@ public final class AppState {
         String t = p.getString(KEY_TOKEN, null);
         if (t == null || t.isEmpty()) {
             t = generateToken();
-            p.edit().putString(KEY_TOKEN, t).apply();
+            p.edit().putString(KEY_TOKEN, t).commit();
         }
         return t;
     }
@@ -125,7 +125,7 @@ public final class AppState {
     public static synchronized String regenerateToken(Context ctx) {
         String t = generateToken();
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putString(KEY_TOKEN, t).apply();
+                .edit().putString(KEY_TOKEN, t).commit();
         audit(ctx, "TOKEN_REGENERATED", "");
         return t;
     }

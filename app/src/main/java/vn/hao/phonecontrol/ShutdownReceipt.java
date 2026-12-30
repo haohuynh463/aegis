@@ -69,10 +69,10 @@ public final class ShutdownReceipt {
     /** Thứ tự tắt/kiểm chứng cố định: đóng băng trước, ngắt bind sau. */
     private static final String[][] ITEMS = {
             {"termux", "Termux (đóng băng)"},
-            {"hail", "Hail (đóng băng)"},
+            {"adb_pair", "Ghép ADB (một lần)"},
             {"virtual_display", "Màn hình ảo"},
             {"vlm", "VLM trong RAM"},
-            {"shizuku_bind", "Bind Shizuku của Aegis"},
+            {"adb_shell", "ADB shell của Aegis"},
             {"tailscale_vpn", "Tailscale / VPN"},
             {"adb_wifi", "Nhà phát triển / ADB / Gỡ lỗi Wi-Fi"},
             {"accessibility", "Trợ năng của Aegis"},
@@ -147,7 +147,13 @@ public final class ShutdownReceipt {
         try {
             switch (id) {
                 case "termux": return packageProbe(app, id, label, "com.termux");
-                case "hail": return packageProbe(app, id, label, "com.aistra.hail");
+                case "adb_pair": {
+                    boolean paired = AdbShellManager.paired(app);
+                    return probe(id, label, paired ? "on" : "off",
+                            paired ? "Đã ghép ADB một lần (cờ ghép thật)"
+                                    : "Chưa ghép ADB",
+                            "AdbShellManager.paired prefs", true);
+                }
                 case "virtual_display": {
                     DisplayManager dm = (DisplayManager)
                             app.getSystemService(Context.DISPLAY_SERVICE);
@@ -172,14 +178,14 @@ public final class ShutdownReceipt {
                             running ? "Process VLM đang chạy" : "Process VLM không chạy",
                             "LocalModel.vlmRunning process", true);
                 }
-                case "shizuku_bind": {
-                    // Probe nhẹ shellReady/binderAlive (status đầy đủ
+                case "adb_shell": {
+                    // Probe nhẹ shellReady/adbConnected (status đầy đủ
                     // dựng helperCatalog, sequencer gọi mỗi 250ms).
                     boolean bound = NearRootManager.shellReady();
                     return probe(id, label, bound ? "on" : "off",
                             "shellReady=" + bound
-                                    + ", binderAlive=" + NearRootManager.binderAlive()
-                                    + " (server Shizuku không tự tắt, chỉ ngắt bind Aegis)",
+                                    + ", adbConnected=" + NearRootManager.adbConnected()
+                                    + " (ngắt kết nối ADB của Aegis)",
                             "NearRootManager.shellReady", true);
                 }
                 case "tailscale_vpn": {
@@ -361,12 +367,15 @@ public final class ShutdownReceipt {
         String state = after.optString("state", "unknown");
         switch (id) {
             case "termux":
-            case "hail":
                 return ("frozen".equals(state) || "not_installed".equals(state))
+                        ? "ok" : "error";
+            case "adb_pair":
+                // Ghép ADB một lần giữ nguyên khi tắt, không thu hồi.
+                return ("on".equals(state) || "off".equals(state))
                         ? "ok" : "error";
             case "virtual_display":
             case "vlm":
-            case "shizuku_bind":
+            case "adb_shell":
             case "adb_wifi":
             case "accessibility":
             case "helper_session":

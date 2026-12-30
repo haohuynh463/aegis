@@ -5,7 +5,8 @@
   window không đầy vĩnh viễn; idem raw/hashed prefix không trùng.
 2 relay tombstone timeout/disconnect persist qua restart, chunk
   assembled id mismatch reject, wrapper id mismatch reject.
-3 beginHelper alreadyActive needShizuku mở băng Hail/Termux.
+3 beginHelper alreadyActive needAdbShell mở băng Termux qua ADB nhúng
+  (needShizuku chỉ còn alias đầu vào; Hail đã bỏ).
 4 terminalAt done->idle/cancelled không nhảy/activeSeconds
   (logic thật ở AegisLogicTest JVM, chạy trong run_tests.sh).
 Không chạm điện thoại: progress tắt, relay chạy Node harness local.
@@ -124,13 +125,16 @@ check("1 relay cmd id: raw sha256: khác idem dài, khác route khác id",
       == cm.relay_cmd_id("POST", "/tap", "k")
       and len(cm.relay_cmd_id("POST", "/tap", long_idem)) <= 128)
 
-# ---- 3 beginHelper alreadyActive mở băng Hail/Termux ----
+# ---- 3 beginHelper alreadyActive mở băng Termux qua ADB nhúng ----
 already = PM[PM.index("HELPER_BEGIN_ALREADY_ACTIVE") - 2000:
              PM.index("HELPER_BEGIN_ALREADY_ACTIVE")]
-check("3 alreadyActive needShizuku mở băng Hail/Termux",
-      "if (needShizuku) ensureShizukuThenUnfreeze(ctx, err);" in already
-      and PM.count("ensureShizukuThenUnfreeze(ctx, err)") >= 2
-      and '"com.aistra.hail", "com.termux"' in PM
+check("3 alreadyActive needAdbShell mở băng Termux qua ADB nhúng, "
+      "Hail đã bỏ (needShizuku chỉ alias đầu vào)",
+      "if (needAdbShell) ensureAdbThenUnfreeze(ctx, err);" in already
+      and PM.count("ensureAdbThenUnfreeze(ctx, err)") >= 2
+      and '|| req.optBoolean("needShizuku", false)' in PM
+      and 'new String[]{"com.termux"}' in PM
+      and '"com.aistra.hail", "com.termux"' not in PM
       and "helperFreeze(ctx," in PM)
 
 # ---- 4 terminalAt (logic JVM ở AegisLogicTest) ----

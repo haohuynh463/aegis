@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""P0 sau 0.9.113: freeze Hail/Termux fail shizuku_binder_not_alive,
-binder/permission/shell=false, cleanVerified=false dirty=true.
+"""P0 sau 0.9.113, chuẩn 0.9.116: Shizuku/Hail đã bỏ, freeze Termux
+qua ADB không dây nhúng (ghép một lần, shell UID 2000).
 
 Đường canonical phải là: probe đã đóng băng thì không cần shell;
-chưa đóng băng thì ensureShell tự bật/bind (Wi-Fi + Trợ năng/write-
-secure, chạm Start đúng package tiền cảnh, chờ binder thật), freeze,
-teardown đúng phần đã bật (ngắt bind/dừng server/khôi phục dev/gỡ
-Trợ năng tạm). CleanOff hoãn tắt dev + gỡ Trợ năng tới sau freeze,
-freeze fail vẫn dọn dev/Trợ năng và cleanVerified=false thật kèm
-dirtyReasons. Không chạm điện thoại/build/install.
+chưa đóng băng thì ensureShell tự nối ADB nhúng (đã ghép + Wi-Fi +
+write-secure, bật dev/ADB/Gỡ lỗi Wi-Fi + đọc lại, bind + probe
+uid=2000), freeze Termux, teardown đúng phần đã bật (ngắt ADB +
+đọc lại adb_shell, khôi phục dev snapshot). Hail trả hail_removed.
+CleanOff hoãn tắt dev + gỡ Trợ năng tới sau freeze, freeze fail vẫn
+dọn dev/Trợ năng và cleanVerified=false thật kèm dirtyReasons.
+Không chạm điện thoại/build/install.
 """
 import os
 import pathlib
@@ -35,40 +36,55 @@ PM = read("PrivilegeManager.java")
 HS = read("HelperStatus.java")
 
 # ---- ensureShell canonical ----
-check("ensureShell tồn tại + endpoint ensure-shell",
+check("ensureShell tồn tại + endpoint ensure-shell/stop-adb, "
+      "hail_removed (stop-shizuku chỉ alias tương thích)",
       "public static JSONObject ensureShell(" in NR
       and 'case "ensure-shell":' in NR
       and 'case "freeze-helpers":' in NR
-      and 'case "stop-shizuku":' in NR)
+      and 'case "stop-adb":' in NR
+      and "hail_removed_use_helper_freeze_adb_embedded" in NR)
 check("shell sẵn thì already_bound, không bật lại",
       '"already_bound"' in NR and "if (shellReady())" in NR)
-check("binder chết thiếu điều kiện nêu đúng missing, không giả sạch",
-      "shizuku_binder_not_alive_cannot_auto_start" in NR
+check("ADB chưa nối thiếu điều kiện nêu đúng missing/chưa ghép, "
+      "không giả sạch (không cần Trợ năng chạm Start nữa)",
+      "adb_shell_cannot_auto_start:missing=" in NR
       and 'missing.put("wifi")' in NR
       and 'missing.put("write_secure_settings")' in NR
-      and 'missing.put("accessibility_connected")' in NR)
-check("tự bật: dev/ADB/wifi on + mở Shizuku + Start wireless + chờ binder",
-      '"adb_wifi_enabled", 1' in NR
-      and "Start via Wireless debugging" in NR
-      and "while (!binderAlive()" in NR
-      and "shizuku_start_timeout_binder_not_alive" in NR)
-check("chỉ chạm khi tiền cảnh đúng package Shizuku",
-      "tapInApp(" in NR
-      and "if (!pkg.equals(foregroundPackage())) return false;" in NR
-      and "waitForeground(PrivilegeManager.PKG_SHIZUKU" in NR)
-check("ngân hàng chặn ensure/stop/tap",
+      and 'missing.put("accessibility_connected")' not in NR
+      and "adb_pairing_required_needs_user_code" in NR
+      and '"nextActionVi"' in NR)
+_ensure = NR.split("private static JSONObject ensureShellAttempt")[1].split(
+    "public static JSONObject stopAdbShell")[0]
+check("tự bật: dev/ADB/wifi on + đọc lại 1/1/1 + bind ADB nhúng "
+      "tới deadline, fail nêu adb_connect_failed",
+      '"adb_wifi_enabled", 1' in _ensure
+      and '"adb_wifi_enabled") == 1' in _ensure
+      and "bound = bind(ctx);" in _ensure
+      and "adb_connect_failed:" in _ensure
+      and '"adb_wireless_auto_start"' in _ensure)
+check("ensure ADB nhúng không chạm/mở tiền cảnh Shizuku/Hail",
+      "tapInApp(" not in _ensure
+      and "waitForeground(" not in _ensure
+      and "openForeground(" not in _ensure
+      and "Start via Wireless debugging" not in _ensure)
+check("ngân hàng chặn ensure/pair/shell/freeze-unfreeze",
       NR.count("BankMode.isActive") >= 6
       and "bank_mode_active_shell_blocked" in NR
-      and "bank_mode_active_stop_blocked" in NR)
-check("chưa cấp quyền: freeze/clean không tự dialog, begin mới xin",
-      "shizuku_permission_not_granted_" in NR
-      and "if (!allowPermissionRequest)" in NR
-      and "ensureShell(ctx,\n                    \"phiên helper cần Shizuku\", true, null)" in PM
-      and '"đóng băng Hail/Termux", false, abort' in NR)
-check("Trợ năng tạm đăng ký khi AI tắt/sau ngân hàng, gỡ ở teardown/fail",
-      "tempA11y[0] = true" in NR
+      and "bank_mode_active_pair_blocked" in NR
+      and "bank_mode_active_freeze_blocked" in NR
+      and "bank_mode_active_unfreeze_blocked" in NR)
+check("chưa ghép: freeze/clean không tự ghép/dialog, begin mới "
+      "mới xin ghép một lần (allowPermissionRequest)",
+      "adb_pairing_required_needs_user_code" in NR
+      and "if (allowPermissionRequest) requestPermission(ctx);" in NR
+      and "ensureShell(ctx,\n                    \"phiên helper cần ADB shell\", true, null)" in PM
+      and '"đóng băng Termux", false, abort' in NR)
+check("ensure ADB không đăng ký Trợ năng tạm; cờ temp cũ vẫn gỡ "
+      "ở teardown/fail + đọc lại",
+      "tempA11y[0] = true" not in NR
       and "removeTempAccessibility(ctx)" in NR
-      and '"tempAccessibilityRemoved"' in NR)
+      and '"tempAccessibilityRemoved"' in NR
+      and "tempA11yRemoved" in NR)
 
 # ---- freezePackages batch + teardown ----
 check("freezePackages probe trước, đã đóng băng hết không bật shell",
@@ -78,17 +94,22 @@ check("freezePackages ensure một lần + teardown kể cả fail (finally)",
       NR.count("freezePackages(ctx,") >= 1
       and "teardownEnsured(ctx, ensure, abort)" in NR
       and "} finally {" in NR)
-check("teardown chỉ đụng server ensure đã bật, khôi phục dev snapshot",
-      '"server_not_started_by_ensure"' in NR
+check("teardown chỉ tắt dev ensure đã bật, ngắt ADB + khôi phục "
+      "dev snapshot; dev có từ trước chỉ ngắt kết nối của Aegis",
+      '"dev_not_started_by_ensure"' in NR
       and "restoreDevSnapshot(ctx, snap)" in NR
-      and "stopShizukuServer(ctx, abort)" in NR)
+      and "stopAdbShell(ctx, abort)" in NR
+      and "unbind(ctx);" in NR)
 _td = NR.split("public static JSONObject teardownEnsured")[1].split(
-    "private static IShellService requireShell")[0]
-check("teardown P1 Stop fail+dev restored+binder sống => FAIL "
-      "dirtyReasons/probe gồm !binderAlive",
-      "&& !binderAliveNow && tempA11yRemoved" in _td
-      and '"shizuku_server_still_alive"' in _td
+    "private static final Pattern SU_TOKEN")[0]
+check("teardown P1 disconnect fail+dev restored+adb còn nối => FAIL "
+      "dirtyReasons/probe gồm adb_shell readback",
+      "boolean ok = devRestored && !shellReadyNow" in _td
+      and "&& !connectedNow && tempA11yRemoved" in _td
+      and '"adb_shell_still_connected"' in _td
+      and '"adb_shell_still_bound"' in _td
       and '"dirtyReasons"' in _td and '"probe"' in _td
+      and '"serverStopped", !connectedNow' in _td
       and not (True and not False and not True and True))
 check("helperFreeze đơn lẻ ensure + teardown phần đã bật",
       "helperFreezeInternal(ctx, req, freeze," in NR
@@ -112,22 +133,28 @@ check("cleanVerified chỉ khi err rỗng + probe đủ mục (không giả)",
       "boolean clean = err.length() == 0" in CO
       and "freezeClean(app)" in CO
       and "!NearRootManager.shellReady()" in CO)
-check("dirtyReasons đọc thật từng mục + nextActionVi",
+check("dirtyReasons đọc thật từng mục + nextActionVi, adb_shell "
+      "còn nối là bẩn (không còn shizuku_shell_still_bound)",
       "static JSONArray dirtyReasons(" in CO
       and '"not_frozen:" + pkg' in CO
+      and '"adb_shell_still_connected"' in CO
+      and '"shizuku_shell_still_bound"' not in CO
       and '"dirtyReasons", reasons' in CO
       and '"nextActionVi"' in CO)
 
 # ---- PrivilegeManager begin/end ----
-check("begin needShizuku ensure đồng bộ rồi mới mở băng (hết race async)",
-      PM.count("ensureShizukuThenUnfreeze(ctx, err);") == 2
-      and "openHelperApp(ctx, PKG_SHIZUKU" not in PM)
-check("end/alreadyInactive freeze batch tự bật shell khi binder chết",
+check("begin needAdbShell ensure ADB đồng bộ rồi mới mở băng Termux "
+      "(hết race async, không mở Shizuku/Hail tiền cảnh)",
+      PM.count("ensureAdbThenUnfreeze(ctx, err);") == 2
+      and "PKG_SHIZUKU" not in PM and "PKG_HAIL" not in PM)
+check("end/alreadyInactive freeze batch tự nối ADB khi chưa nối",
       "NearRootManager.freezePackages(ctx," in PM
       and "freezeHelperApps(ctx, err);" in PM)
-check("end dừng Shizuku đồng bộ khi phiên cần + binder sống",
-      "stopShizukuServer(ctx, null)" in PM
-      and "NearRootManager.binderAlive())" in PM)
+check("end ngắt ADB đồng bộ khi phiên cần + còn nối, đọc lại "
+      "adb_shell_still_connected_readback",
+      "stopAdbShell(ctx, null)" in PM
+      and "NearRootManager.adbConnected())" in PM
+      and '"adb_shell_still_connected_readback;"' in PM)
 check("tap helper kiểm package tiền cảnh",
       "HELPER_TAP_WRONG_FOREGROUND" in PM
       and "tapHelperButton(ctx, pkg, labels)" in PM)
@@ -137,11 +164,15 @@ check("HelperStatus phân biệt chưa cài/probe lỗi/chưa đóng băng",
       '"Chưa cài"' in HS and '"Chưa kiểm chứng"' in HS
       and '"Chưa đóng băng"' in HS
       and "packageFreezeProbe(ctx, pkg)" in HS)
-check("binder chết + helper chưa đóng băng là lỗi, không phải Đã tắt",
+check("ADB chưa nối/chưa ghép + helper chưa đóng băng là lỗi, "
+      "không phải Đã tắt",
       '"Chưa bật được để đóng băng"' in HS
+      and '"Cần ghép một lần"' in HS
+      and '"adb_shell"' in HS
       and "CleanOffState.freezeClean(app)" in HS)
-check("status nearRoot nêu điều kiện tự bật còn thiếu",
-      '"autoStartPrerequisites"' in NR and '"canAutoStart"' in NR)
+check("status nearRoot nêu điều kiện tự bật còn thiếu + adbPaired",
+      '"autoStartPrerequisites"' in NR and '"canAutoStart"' in NR
+      and '"adbPaired"' in NR and '"adbConnected"' in NR)
 
 print(f"PASS {len(passed)} checks")
 for name in passed:

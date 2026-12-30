@@ -290,10 +290,10 @@ public final class CleanOffState {
         }
     }
 
-    /** Hail/Termux đóng băng kiểm chứng thật (suspended hoặc chưa
-     *  cài, probe verified). Disabled chưa suspended = bẩn. */
+    /** Termux đóng băng kiểm chứng thật (suspended hoặc chưa cài,
+     *  probe verified). Disabled chưa suspended = bẩn. Hail đã bỏ. */
     static boolean freezeClean(Context ctx) {
-        for (String pkg : new String[]{"com.aistra.hail", "com.termux"}) {
+        for (String pkg : new String[]{"com.termux"}) {
             JSONObject probe = NearRootManager.packageFreezeProbe(ctx, pkg);
             boolean ok = AegisLogic.freezeTargetReached(
                     probe.optBoolean("verified"),
@@ -363,7 +363,7 @@ public final class CleanOffState {
         } else if (tailscalePrevHas(ctx) && tailscalePrevVpn(ctx)
                 && !PrivilegeManager.vpnActive(ctx) && !LocalAgent.enabled)
             reasons.put("tailscale_prev_on_not_restored");
-        for (String pkg : new String[]{"com.aistra.hail", "com.termux"}) {
+        for (String pkg : new String[]{"com.termux"}) {
             JSONObject probe = NearRootManager
                     .packageFreezeProbe(ctx, pkg);
             boolean ok = AegisLogic.freezeTargetReached(
@@ -377,7 +377,7 @@ public final class CleanOffState {
                     + ",verified=" + probe.optBoolean("verified"));
         }
         if (NearRootManager.shellReady())
-            reasons.put("shizuku_shell_still_bound");
+            reasons.put("adb_shell_still_connected");
         if (!"off".equals(ShutdownReceipt.probeItem(ctx,
                 "virtual_display").optString("state")))
             reasons.put("virtual_display_not_off");
@@ -527,8 +527,9 @@ public final class CleanOffState {
                 // Đã sạch từ lần trước: vẫn đọc thật từng dòng, không ghi
                 // cho có. Dòng nào không khớp thì degraded + heavy thật.
                 boolean rowsClean = true;
-                rowsClean &= markProbedRow(app, gen, "hail", "hail", "frozen",
-                        "Hail đã đóng băng (suspended=true)");
+                // adb_pair giữ nguyên trạng thái ghép, không tính rowsClean.
+                markProbedRow(app, gen, "adb_pair", "adb_pair", "on",
+                        "Ghép ADB giữ nguyên (một lần)");
                 rowsClean &= markProbedRow(app, gen, "termux", "termux", "frozen",
                         "Termux đã đóng băng (suspended=true)");
                 rowsClean &= markProbedRow(app, gen, "virtual_display",
@@ -536,8 +537,8 @@ public final class CleanOffState {
                         "Màn hình ảo đã tắt (đọc lại DisplayManager)");
                 rowsClean &= markProbedRow(app, gen, "vlm", "vlm", "off",
                         "VLM đã tắt (process không chạy)");
-                rowsClean &= markProbedRow(app, gen, "shizuku", "shizuku_bind", "off",
-                        "Đã ngắt bind Shizuku (shellReady=false)");
+                rowsClean &= markProbedRow(app, gen, "adb_shell", "adb_shell", "off",
+                        "Đã ngắt ADB nhúng (shellReady=false)");
                 if (!markIfCurrent(gen, "tailscale", "off",
                         PrivilegeManager.vpnActive(app) ? "VPN của bạn giữ nguyên" : "VPN đã tắt (kiểm chứng thật)"))
                     return staleLightOut(out, gen);
@@ -575,10 +576,10 @@ public final class CleanOffState {
                     .put("accessibilityListed", BankMode.isAccessibilityListed(app))
                     .put("freezeClean", freezeClean(app))
                     .put("dirtyReasons", dirtyReasons(app))
-                    .put("shizukuBinderAlive",
-                            NearRootManager.binderAlive())
-                    .put("shizukuPermissionGranted",
-                            NearRootManager.permissionGranted())
+                    .put("adbConnected",
+                            NearRootManager.adbConnected())
+                    .put("adbPaired",
+                            NearRootManager.adbPaired())
                     .put("shellReady", NearRootManager.shellReady())
                     .put("heavyQueued", heavyPendingNow);
         } catch (Exception e) {
@@ -596,7 +597,9 @@ public final class CleanOffState {
         JSONObject probe = ShutdownReceipt.probeItem(app, probeId);
         String state = probe.optString("state", "unknown");
         boolean ok = wantState.equals(state)
-                || ("frozen".equals(wantState) && "not_installed".equals(state));
+                || ("frozen".equals(wantState) && "not_installed".equals(state))
+                || ("adb_pair".equals(probeId)
+                        && ("on".equals(state) || "off".equals(state)));
         if (!markIfCurrent(gen, rowId, ok ? "off" : "degraded",
                 ok ? okDetail
                         : "Chưa kiểm chứng được: " + state + " · "
@@ -667,14 +670,19 @@ public final class CleanOffState {
             StringBuilder err = new StringBuilder();
             try {
                 if (stale(gen)) return;
-                // Đóng băng Hail/Termux một lượt canonical:
-                // freezePackages tự bật/bind Shizuku khi binder chết
-                // (light đã hoãn tắt dev + gỡ Trợ năng để còn đường
-                // chạm Start), xong teardown phần đã bật kể cả fail.
-                String[] freezePkgs = {"com.termux", "com.aistra.hail"};
+                // Đóng băng Termux canonical: freezePackages tự
+                // nối ADB nhúng khi chưa nối (light hoãn khôi phục
+                // dev để còn đường nối), teardown phần đã bật.
+                // Dòng adb_pair chỉ báo trạng thái ghép thật.
+                boolean paired0 = AdbShellManager.paired(app);
+                if (!markIfCurrent(gen, "adb_pair",
+                        paired0 ? "off" : "not_needed",
+                        paired0 ? "Đã ghép ADB một lần · tắt Aegis không thu hồi ghép nối"
+                                : "Chưa ghép ADB · không có shell để ngắt"))
+                    return;
+                String[] freezePkgs = {"com.termux"};
                 for (String pkg : freezePkgs) {
-                    String row = "com.termux".equals(pkg)
-                            ? "termux" : "hail";
+                    String row = "termux";
                     JSONObject pkgProbe = NearRootManager
                             .packageFreezeProbe(app, pkg);
                     if (pkgProbe.optBoolean("verified")
@@ -683,7 +691,7 @@ public final class CleanOffState {
                                 "Chưa cài, không có gì để đóng băng (probe NameNotFound)"))
                             return;
                     } else if (!markIfCurrent(gen, row, "stopping",
-                            "Đang đóng băng (tự bật Shizuku nếu binder chết), chờ kiểm chứng suspended…")) {
+                            "Đang đóng băng qua ADB nhúng, chờ kiểm chứng suspended…")) {
                         return;
                     }
                 }
@@ -705,8 +713,7 @@ public final class CleanOffState {
                 }
                 if (stale(gen)) return;
                 for (String pkg : freezePkgs) {
-                    String row = "com.termux".equals(pkg)
-                            ? "termux" : "hail";
+                    String row = "termux";
                     JSONObject pkgProbe = NearRootManager
                             .packageFreezeProbe(app, pkg);
                     if (pkgProbe.optBoolean("verified")
@@ -770,8 +777,8 @@ public final class CleanOffState {
                 if (vlm < 0) return;
                 if (vlm == 0) err.append("vlm_off_unverified;");
                 if (stale(gen)) return;
-                if (!markIfCurrent(gen, "shizuku", "stopping",
-                        "Đang ngắt bind Shizuku…")) return;
+                if (!markIfCurrent(gen, "adb_shell", "stopping",
+                        "Đang ngắt ADB shell…")) return;
                 String unbindCause = "";
                 try {
                     if (stale(gen)) return;
@@ -779,17 +786,16 @@ public final class CleanOffState {
                 } catch (Exception e) {
                     unbindCause = e.getClass().getSimpleName() + ":" + e.getMessage();
                 }
-                // binderAlive là server Shizuku, không phải bind của Aegis:
-                // off chỉ khi probe shellReady=false.
-                int shizuku = probeRowWait(app, gen, "shizuku",
-                        "shizuku_bind", "off",
-                        "Đã ngắt bind của Aegis (shellReady=false; "
-                                + "server Shizuku không tự tắt)", unbindCause);
-                if (shizuku < 0) return;
-                if (shizuku == 0) err.append("shizuku_unbind_unverified;");
-                // Freeze + ngắt bind xong mới tắt dev/ADB/Gỡ lỗi Wi-Fi
-                // + gỡ Trợ năng (light đã hoãn cả hai khi chưa đóng
-                // băng xong để còn đường tự bật Shizuku). Freeze fail
+                // Off chỉ khi probe shellReady=false (đã disconnect).
+                int adbRow = probeRowWait(app, gen, "adb_shell",
+                        "adb_shell", "off",
+                        "Đã ngắt ADB shell của Aegis (shellReady=false)",
+                        unbindCause);
+                if (adbRow < 0) return;
+                if (adbRow == 0) err.append("adb_shell_disconnect_unverified;");
+                // Freeze + ngắt ADB xong mới khôi phục dev/ADB snapshot
+                // + gỡ Trợ năng (light hoãn khi chưa đóng băng xong
+                // để còn đường nối ADB). Freeze fail
                 // cũng dọn ở đây: sạch tối đa, lỗi freeze giữ nguyên
                 // trong err/cleanVerified=false, không để dev/Trợ
                 // năng bật ngầm. Ghi 0 rồi đọc lại thật.

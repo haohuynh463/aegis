@@ -109,39 +109,29 @@ public final class HelperStatus {
         }
 
         JSONObject near = NearRootManager.status(app);
-        boolean installed = near.optBoolean("shizukuInstalled");
-        boolean binder = near.optBoolean("shizukuBinderAlive");
-        boolean permission = near.optBoolean("shizukuPermissionGranted");
+        boolean paired = near.optBoolean("adbPaired");
+        boolean connected = near.optBoolean("adbConnected");
         boolean shellReady = near.optBoolean("shellReady");
-        String shellError = near.optString("shellFallbackError", "");
         String lastError = near.optString("lastError", "");
-        if (!installed) {
-            a.put(row("shizuku", "Shizuku", "error", "Lỗi", "Chưa cài", true));
+        boolean needAdb = helperActive
+                && p.getBoolean("helper_need_adb_shell", false);
+        if (!paired) {
+            a.put(row("adb_shell", "ADB shell UID 2000", "error",
+                    "Cần ghép một lần",
+                    "Chưa ghép ADB: nhập mã 6 số trong Gỡ lỗi không "
+                            + "dây vào Aegis một lần, sau đó tự nối lại",
+                    true));
         } else if (shellReady) {
-            a.put(row("shizuku", "Shizuku", "on", "Đang bật",
-                    near.optBoolean("shellServiceBound")
-                            ? "UserService shell đã nối" : "Shell fallback UID 2000 đã nối", true));
-        } else if (binder && permission && helperActive
-                && p.getBoolean("helper_need_shizuku", false)) {
-            a.put(row("shizuku", "Shizuku", "error", "Chưa bật được",
-                    "Binder sống, đã cấp quyền nhưng shell/UserService chưa nối"
-                    + (!shellError.isEmpty() ? " · " + shellError : ""), true));
-        } else if (binder && permission) {
-            a.put(row("shizuku", "Shizuku", "waiting", "Chờ nhu cầu",
-                    "Binder sống, đã cấp quyền, shell chưa nối", true));
-        } else if (binder) {
-            a.put(row("shizuku", "Shizuku", "error", "Cần xác nhận",
-                    "Binder sống nhưng chưa cấp quyền cho Aegis", true));
-        } else if (helperActive && p.getBoolean("helper_need_shizuku", false)) {
-            a.put(row("shizuku", "Shizuku", "error", "Chưa bật được",
-                    "Binder chưa sống, UID/UserService chưa nối"
-                            + (!lastError.isEmpty() ? " · " + lastError
-                            : !shellError.isEmpty() ? " · " + shellError
-                            : " · thử Wireless ADB chưa thành"), true));
+            a.put(row("adb_shell", "ADB shell UID 2000", "on",
+                    "Đang bật", "ADB nhúng đã nối shell UID 2000 "
+                            + "(probe thật)", true));
+        } else if (needAdb) {
+            a.put(row("adb_shell", "ADB shell UID 2000", "error",
+                    "Chưa bật được",
+                    "Đã ghép nhưng chưa nối được qua Gỡ lỗi không dây"
+                            + (!lastError.isEmpty()
+                                    ? " · " + lastError : ""), true));
         } else if (!CleanOffState.freezeClean(app)) {
-            // Binder chết + Hail/Termux chưa đóng băng: đây là lỗi
-            // chặn cleanVerified, không phải "Đã tắt" bình thường.
-            // Nêu điều kiện tự bật còn thiếu để biết bước tiếp.
             JSONObject pre = near.optJSONObject(
                     "autoStartPrerequisites");
             String missing = "";
@@ -153,25 +143,28 @@ public final class HelperStatus {
                 if (pre.optBoolean("bankActive"))
                     missing += " (ngân hàng đang mở)";
             }
-            a.put(row("shizuku", "Shizuku", "error",
+            a.put(row("adb_shell", "ADB shell UID 2000", "error",
                     "Chưa bật được để đóng băng",
-                    "Binder chưa sống, Hail/Termux chưa đóng băng"
+                    "Termux chưa đóng băng"
                             + (missing.isEmpty()
-                                    ? "; CleanOff/freeze sẽ tự bật qua "
+                                    ? "; CleanOff/freeze sẽ tự nối qua "
                                             + "Gỡ lỗi không dây"
                                     : "; còn thiếu:" + missing)
                             + (!lastError.isEmpty()
                                     ? " · " + lastError : ""), true));
         } else {
-            a.put(row("shizuku", "Shizuku", "off", "Đã tắt",
-                    "Binder chưa sống, helper đã đóng băng"
-                            + (!lastError.isEmpty() ? " · " + lastError
-                            : !shellError.isEmpty()
-                                    ? " · " + shellError : ""), true));
+            a.put(row("adb_shell", "ADB shell UID 2000", "off",
+                    "Đã tắt",
+                    "Đã ghép, chưa nối · helper đã đóng băng"
+                            + (!lastError.isEmpty()
+                                    ? " · " + lastError : ""), true));
         }
-
-        a.put(packageRow(app, "hail", "Hail", "com.aistra.hail",
-                "Sẵn sàng đóng băng/mở băng khi cần"));
+        a.put(row("adb_pair", "Ghép ADB (một lần)",
+                paired ? "waiting" : "error",
+                paired ? "Đã ghép" : "Cần xác nhận",
+                paired ? "Đã ghép một lần · tự nối lại qua Gỡ lỗi không dây"
+                        : "Nhập mã 6 số trong Gỡ lỗi không dây vào Aegis",
+                true));
         a.put(packageRow(app, "termux", "Termux", "com.termux",
                 "Sẵn sàng chạy Linux/RUN_COMMAND khi cần"));
 
@@ -241,8 +234,8 @@ public final class HelperStatus {
             String purpose = "";
             if ("on".equals(state)) {
                 if ("helper".equals(id)) purpose = purposeVi(sessionPurpose);
-                else if ("shizuku".equals(id) && helperActive
-                        && p.getBoolean("helper_need_shizuku", false)) purpose = purposeVi(sessionPurpose);
+                else if ("adb_shell".equals(id) && helperActive
+                        && p.getBoolean("helper_need_adb_shell", false)) purpose = purposeVi(sessionPurpose);
                 else if ("tailscale".equals(id) && helperActive
                         && p.getBoolean("helper_need_tailscale", false)) purpose = purposeVi(sessionPurpose);
                 else if ("adb".equals(id) && helperActive
@@ -251,7 +244,7 @@ public final class HelperStatus {
                 else if ("virtual_display".equals(id)) purpose = "Mục đích bật: chạy app/game trên màn hình ảo";
                 if (purpose.isEmpty()) purpose = "Chưa ghi mục đích bật";
             } else if ("error".equals(state) && helperActive && !sessionPurpose.isEmpty()
-                    && ("shizuku".equals(id) || "helper".equals(id))) {
+                    && ("adb_shell".equals(id) || "helper".equals(id))) {
                 purpose = "Đang thử bật cho: " + purposeVi(sessionPurpose).replace("Mục đích bật: ", "");
             }
             if (!purpose.equals(p.getString(keyPurpose, ""))) {

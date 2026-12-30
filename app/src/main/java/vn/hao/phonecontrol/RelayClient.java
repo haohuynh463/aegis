@@ -36,7 +36,7 @@ import javax.net.ssl.SSLSocketFactory;
  *
  * Cấu hình: file relay.json trong thư mục file riêng của app trên bộ nhớ
  * ngoài (Android/data/vn.hao.phonecontrol/files/relay.json), dạng
- * {"url":"https://example.workers.dev","secret":"..."} — Lead đẩy qua ADB,
+ * {"url":"https://...workers.dev","secret":"..."} — Lead đẩy qua ADB,
  * secret không nằm trong APK.
  *
  * Pin: ping mỗi 60 giây để giữ NAT/mạng di động không cắt

@@ -2918,11 +2918,13 @@ public final class FloatingButton {
             bubbleRoot.addView(bubbleBody, bubbleLp);
         }
         try { wm.updateViewLayout(bubbleRoot, bubbleParams); } catch (Exception ignored) {}
-        if (bubbleScroll != null) {
+        final android.widget.ScrollView scroll = bubbleScroll;
+        if (scroll != null) {
             final boolean overflow = naturalH > bubbleH;
-            bubbleScroll.post(() -> {
-                if (overflow) bubbleScroll.fullScroll(View.FOCUS_DOWN);
-                else bubbleScroll.scrollTo(0, 0);
+            scroll.post(() -> {
+                if (bubbleScroll != scroll) return;
+                if (overflow) scroll.fullScroll(View.FOCUS_DOWN);
+                else scroll.scrollTo(0, 0);
             });
         }
     }
@@ -3256,8 +3258,8 @@ public final class FloatingButton {
     }
     private static String helperIcon(String id) {
         if ("helper".equals(id)) return "⚙";
-        if ("shizuku".equals(id)) return "◆";
-        if ("hail".equals(id)) return "❄";
+        if ("adb_shell".equals(id)) return "◆";
+        if ("adb_pair".equals(id)) return "❄";
         if ("termux".equals(id)) return ">_";
         if ("tailscale".equals(id)) return "◎";
         if ("adb".equals(id)) return "⌁";

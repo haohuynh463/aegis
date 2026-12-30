@@ -21,8 +21,8 @@ import java.util.concurrent.Executors;
  * Bấm Bật một lần: mọi làn cần thiết chạy SONG SONG ở nền, không mở app
  * tiền cảnh hàng loạt, không bắt Hào ngồi chờ app chuyển màn hình từng cái:
  *  - Lõi (luôn): Trợ năng, nút nổi, phiên/relay, LLM trên máy.
- *  - Helper (chỉ khi việc cần): Shizuku bind nền nếu binder sống,
- *    Tailscale bằng broadcast CONNECT_VPN, Hail/Termux mở băng qua shell.
+ *  - Helper (chỉ khi việc cần): ADB nhúng tự nối nếu đã ghép,
+ *    Tailscale bằng broadcast CONNECT_VPN, Termux mở băng qua ADB shell.
  *    Helper hao pin/chặn ngân hàng nên không bật thường trực vô ích;
  *    việc nào cần thì ensureHelper() mở đúng helper đó ở nền.
  *  - Lỗi từng làn: tự thử lại có backoff, báo trạng thái rõ từng thành
@@ -30,10 +30,10 @@ import java.util.concurrent.Executors;
  * Bấm Tắt: các làn dừng song song, đóng băng helper, ngắt Tailscale nếu
  * bootstrap đã bật nó, khôi phục trạng thái trước.
  *
- * Giới hạn thật không hứa lố: Shizuku server chết sau reboot thì app
+ * Giới hạn thật không hứa lố: Chưa ghép ADB thì app
  * thường không tự dựng lại được nếu chưa có ADB/root/Device Owner;
- * làn Shizuku báo degraded + tự kiểm tra lại, lõi vẫn dùng được.
- * Quyền một lần (Trợ năng/VPN/Shizuku) vẫn cần Hào xác nhận lần đầu.
+ * làn ADB báo blocked/degraded + tự kiểm tra lại, lõi vẫn dùng được.
+ * Quyền một lần (Trợ năng/VPN/ghép ADB) vẫn cần Hào xác nhận lần đầu.
  */
 public final class BootstrapManager {
     private static final String PREFS = "phone_control";
@@ -74,8 +74,8 @@ public final class BootstrapManager {
         COMPONENTS.put("relay", new Component("relay", "Relay / phiên mây", true));
         COMPONENTS.put("llm", new Component("llm", "LLM trên máy", true));
         COMPONENTS.put("helper", new Component("helper", "Phiên helper", false));
-        COMPONENTS.put("shizuku", new Component("shizuku", "Shizuku", false));
-        COMPONENTS.put("hail", new Component("hail", "Hail", false));
+        COMPONENTS.put("adb_shell", new Component("adb_shell", "ADB shell UID 2000", false));
+        COMPONENTS.put("adb_pair", new Component("adb_pair", "Ghép ADB (một lần)", false));
         COMPONENTS.put("termux", new Component("termux", "Termux", false));
         COMPONENTS.put("virtual_display", new Component("virtual_display", "Màn hình ảo", false));
         COMPONENTS.put("vlm", new Component("vlm", "VLM nhìn màn hình", false));
@@ -336,8 +336,10 @@ public final class BootstrapManager {
                 bank ? "Ngân hàng đang mở: quyền sâu/Trợ năng tắt thật"
                         : "Sẵn sàng dọn sạch khi vào ngân hàng/tắt Aegis", 0);
         // not_needed không khẳng định đã đóng băng/tắt khi chưa đọc thật.
-        mark("hail", "not_needed",
-                "Chưa mở trong lượt này · chưa kiểm chứng đóng băng · chỉ mở khi việc cần", 0);
+        boolean adbPaired0 = AdbShellManager.paired(app);
+        mark("adb_pair", adbPaired0 ? "ready" : "not_needed",
+                adbPaired0 ? "Đã ghép ADB một lần · tự nối lại qua Gỡ lỗi không dây"
+                        : "Chưa ghép ADB · chỉ cần khi việc cần shell, nhập mã 6 số một lần", 0);
         mark("termux", "not_needed",
                 "Chưa mở trong lượt này · chưa kiểm chứng đóng băng · chỉ mở khi việc cần", 0);
         mark("virtual_display", "not_needed",
@@ -352,14 +354,14 @@ public final class BootstrapManager {
         LocalAgent.setEnabled(app, true);
         int accGen = compGen("accessibility"), floatGen = compGen("floating");
         int relayGen = compGen("relay"), llmGen = compGen("llm");
-        int shizukuGen = compGen("shizuku");
+        int adbGen = compGen("adb_shell");
         LANES.execute(() -> laneAccessibility(app, gen, accGen));
         LANES.execute(() -> laneFloating(app, gen, floatGen));
         LANES.execute(() -> laneRelay(app, gen, relayGen));
         LANES.execute(() -> laneLlm(app, gen, llmGen));
-        // Shizuku: bind nền ngay nếu binder sống + đã cấp quyền một lần;
-        // chưa sống thì degraded, không mở app tiền cảnh, tự kiểm tra lại.
-        LANES.execute(() -> laneShizuku(app, gen, false, shizukuGen));
+        // ADB nhúng: đã ghép thì tự nối nền; chưa ghép chỉ báo
+        // not_needed, không tự ghép mù/thẻ khi chưa cần shell.
+        LANES.execute(() -> laneAdbShell(app, gen, false, adbGen));
         watchdogLanes(gen, 90000);
         return status(app);
     }
@@ -379,23 +381,18 @@ public final class BootstrapManager {
         }
         int gen = generation;
         int lanes = 0;
-        if (req.optBoolean("needShizuku", false)) {
+        if (req.optBoolean("needAdbShell", false)
+                || req.optBoolean("needShizuku", false)) {
             lanes++;
-            int cg = bumpCompGen("shizuku");
-            mark("shizuku", "starting", "Đang bind, chờ kiểm chứng thật…", 0);
-            LANES.execute(() -> laneShizuku(app, gen, true, cg));
+            int cg = bumpCompGen("adb_shell");
+            mark("adb_shell", "starting", "Đang nối ADB, chờ kiểm chứng thật…", 0);
+            LANES.execute(() -> laneAdbShell(app, gen, true, cg));
         }
         if (req.optBoolean("needTailscale", false)) {
             lanes++;
             int cg = bumpCompGen("tailscale");
             mark("tailscale", "starting", "Đang nối VPN, chờ kiểm chứng thật…", 0);
             LANES.execute(() -> laneTailscale(app, gen, cg));
-        }
-        if (req.optBoolean("needHail", false)) {
-            lanes++;
-            int cg = bumpCompGen("hail");
-            mark("hail", "starting", "Đang mở băng, chờ kiểm chứng thật…", 0);
-            LANES.execute(() -> laneUnfreeze(app, gen, "hail", "com.aistra.hail", cg));
         }
         if (req.optBoolean("needTermux", false)) {
             lanes++;
@@ -460,8 +457,8 @@ public final class BootstrapManager {
         }
         AppState.audit(app, "BOOTSTRAP_STOP", source);
         // Tắt = máy sạch, tuần tự một làn trong CleanOffState:
-        // đóng băng Hail/Termux -> đóng VD -> tắt VLM -> ngắt bind Shizuku
-        // -> ngắt Tailscale nếu Aegis bật; đồng bộ dev/ADB/ADB Wi-Fi=0,
+        // đóng băng Termux -> đóng VD -> tắt VLM -> ngắt ADB shell
+        // -> ngắt Tailscale nếu Aegis bật; khôi phục snapshot dev/ADB/ADB Wi-Fi,
         // gỡ Trợ năng của mình, kết thúc helper, khôi phục khóa xoay.
         // (Bản cũ chạy song song đóng băng + ngắt bind nên đóng băng có
         // thể thua cuộc đua, và không hề tắt dev/ADB/Trợ năng.)
@@ -492,7 +489,7 @@ public final class BootstrapManager {
                         ? "Đã ngắt relay/phiên (kiểm chứng thật)" : "Đang ngắt relay/phiên…", 0);
         mark("llm", LocalModel.isHealthy() ? "stopping" : "off",
                 LocalModel.isHealthy() ? "Đang dừng LLM…" : "LLM đã dừng (kiểm chứng thật)", 0);
-        // Dòng helper/Hail/Termux/VD/VLM/Shizuku/ADB/xoay/bank do
+        // Dòng helper/Ghép ADB/Termux/VD/VLM/ADB shell/ADB/xoay/bank do
         // CleanOffState báo khi từng việc thật xong; chưa xong giữ "Đang tắt".
         bootStartedAtMs = 0;
         coreReadyMs = -1;
@@ -743,69 +740,64 @@ public final class BootstrapManager {
         }
     }
 
-    private static void laneShizuku(Context app, int gen, boolean required, int cg) {
+    private static void laneAdbShell(Context app, int gen,
+            boolean required, int cg) {
         long t0 = SystemClock.uptimeMillis();
         if (BankMode.isActive(app)) {
-            markGen("shizuku", cg, "suspended_bank",
-                    "Ngân hàng đang mở: không bind helper", t0);
+            markGen("adb_shell", cg, "suspended_bank",
+                    "Ngân hàng đang mở: không nối shell", t0);
             return;
         }
-        String lastBindError = "";
-        for (int attempt = 1; attempt <= 3 && gen == generation
-                && cg == compGen("shizuku"); attempt++) {
-            if (BankMode.isActive(app)) {
-                markGen("shizuku", cg, "suspended_bank",
-                        "Ngân hàng đang mở: dừng bind helper giữa chừng", t0);
+        c("adb_shell").attempts = 1;
+        try {
+            NearRootManager.init(app);
+            if (!AdbShellManager.paired(app)) {
+                markGen("adb_pair", compGen("adb_pair"),
+                        required ? "blocked" : "not_needed",
+                        "Chưa ghép ADB một lần: nhập mã 6 số trong "
+                                + "Gỡ lỗi không dây vào Aegis", t0);
+                markGen("adb_shell", cg,
+                        required ? "blocked" : "not_needed",
+                        required ? "Cần ghép ADB một lần (mã 6 số) "
+                                + "mới có shell UID 2000"
+                                : "Chưa ghép ADB · lõi vẫn chạy, "
+                                + "chỉ ghép khi việc cần shell", t0);
+                if (required) NearRootManager.requestPermission(app);
                 return;
             }
-            c("shizuku").attempts = attempt; if (attempt > 1) FloatingButton.eventIfIdle(app, "retrying", "Thử lại bind Shizuku", "Lần " + attempt + "/3", "");
-            try {
-                NearRootManager.init(app);
-                if (!PrivilegeManager.isInstalled(app, PrivilegeManager.PKG_SHIZUKU)) {
-                    markGen("shizuku", cg, "not_needed", "Chưa cài Shizuku", t0);
-                    return;
-                }
-                if (!NearRootManager.binderAlive()) {
-                    // Không mở app tiền cảnh. Server chết sau reboot cần ADB/
-                    // root/Device Owner mới dựng lại được; báo rõ + kiểm tra lại.
-                    // Còn lượt thử thì giữ starting + token; degraded
-                    // terminal chỉ ở lần cuối (sau vòng lặp).
-                    markGen("shizuku", cg,
-                            !required ? "not_needed"
-                                    : attempt < 3 ? "starting" : "degraded",
-                            "Binder chưa sống (thường sau reboot): lõi vẫn chạy, " +
-                                    "quyền sâu chờ ADB/Shizuku khởi động nền", t0);
-                    if (!required) return;
-                    sleep(5000L * attempt);
-                    continue;
-                }
-                if (!NearRootManager.permissionGranted()) {
-                    markGen("shizuku", cg, "blocked",
-                            "Cần xác nhận cấp quyền cho Aegis một lần trong Shizuku", t0);
-                    return;
-                }
-                JSONObject r = NearRootManager.bind(app);
-                if (r.optBoolean("ok", false)) {
-                    markGen("shizuku", cg, "ready", "Đã bind shell UID 2000 ở nền", t0);
-                    return;
-                }
-                lastBindError = r.optString("error", "bind_failed");
-            } catch (Exception e) {
-                lastBindError = e.getClass().getSimpleName() + ":" + e.getMessage();
-                markGen("shizuku", cg, attempt < 3 ? "starting" : "degraded",
-                        "Bind lỗi lần " + attempt + "/3: " + lastBindError, t0);
+            markGen("adb_pair", compGen("adb_pair"), "ready",
+                    "Đã ghép ADB một lần · tự nối lại", t0);
+            if (NearRootManager.shellReady()) {
+                markGen("adb_shell", cg, "ready",
+                        "ADB shell UID 2000 đang nối (probe thật)", t0);
+                return;
             }
-            sleep(1000L * attempt);
-        }
-        // Bind fail đủ 3 lần: terminal degraded + gỡ token lane,
-        // không kẹt starting chờ watchdog.
-        if (gen == generation) {
-            markGen("shizuku", cg, "degraded",
-                    "Bind Shizuku chưa đạt sau 3 lần thử ("
-                            + (lastBindError.isEmpty()
-                                    ? "binder_not_alive" : lastBindError)
-                            + "), lõi vẫn chạy, "
-                            + "ensure-helper sẽ thử lại khi việc cần", t0);
+            if (!required) {
+                JSONObject r = NearRootManager.bind(app);
+                markGen("adb_shell", cg,
+                        r.optBoolean("ok", false) ? "ready" : "not_needed",
+                        r.optBoolean("ok", false)
+                                ? "Đã nối ADB shell UID 2000 ở nền"
+                                : "Chưa nối ADB · tự nối khi việc cần shell",
+                        t0);
+                return;
+            }
+            JSONObject r = NearRootManager.ensureShell(app,
+                    "việc cần shell", false, null);
+            if (r.optBoolean("ok", false)
+                    && NearRootManager.shellReady()) {
+                markGen("adb_shell", cg, "ready",
+                        "Đã nối ADB shell UID 2000 ở nền", t0);
+            } else {
+                markGen("adb_shell", cg, "degraded",
+                        "Nối ADB shell chưa đạt: "
+                                + r.optString("error", "connect_failed")
+                                + " · lõi vẫn chạy", t0);
+            }
+        } catch (Exception e) {
+            markGen("adb_shell", cg, required ? "degraded" : "not_needed",
+                    "ADB shell lỗi: " + e.getClass().getSimpleName()
+                            + ":" + e.getMessage(), t0);
         }
     }
 
@@ -878,9 +870,9 @@ public final class BootstrapManager {
             markGen(id, cg, "not_needed", "Chưa cài, không cần mở", t0);
             return;
         }
-        // Mở băng cần shell Shizuku; chưa có thì báo degraded, không mở
+        // Mở băng cần ADB shell; chưa có thì báo degraded, không mở
         // app tiền cảnh hàng loạt.
-        laneShizuku(app, gen, true, compGen("shizuku"));
+        laneAdbShell(app, gen, true, compGen("adb_shell"));
         if (cg != compGen(id)) return; // release mới đã thay thế
         if (BankMode.isActive(app)) {
             markGen(id, cg, "suspended_bank",
@@ -897,7 +889,7 @@ public final class BootstrapManager {
             }
         } catch (Exception e) {
             markGen(id, cg, "degraded",
-                    "Chưa mở băng được " + pkg + " (cần Shizuku sống): " +
+                    "Chưa mở băng được " + pkg + " (cần ADB shell nối): " +
                             e.getClass().getSimpleName() + ":" + e.getMessage(), t0);
         }
     }
@@ -924,21 +916,17 @@ public final class BootstrapManager {
         });
     }
 
-    /** Làn tuần tự duy nhất: đóng băng Termux -> Hail -> ngắt bind
-     *  Shizuku. Mỗi component bump gen + stopping + token riêng ngay
-     *  từ đầu; bước nào bị ensure/start/stop mới thay thế (gen lệch)
-     *  thì bỏ đúng bước đó, các bước còn lại vẫn chạy. */
-    private static void releaseFreezeThenShizuku(Context app,
-            boolean relTermux, boolean relHail, boolean relShizuku) {
-        String[][] plan = {
-                relTermux ? new String[]{"termux", "com.termux"} : null,
-                relHail ? new String[]{"hail", "com.aistra.hail"} : null,
-        };
-        int[] gens = new int[3];
-        long[] tokens = new long[3];
-        String[] ids = {"termux", "hail", "shizuku"};
-        boolean[] want = {relTermux, relHail, relShizuku};
-        for (int i = 0; i < 3; i++) {
+    /** Làn tuần tự duy nhất: đóng băng Termux -> ngắt ADB shell.
+     *  Mỗi component bump gen + stopping + token riêng ngay từ đầu;
+     *  bước bị ensure/start/stop mới thay thế (gen lệch) thì bỏ
+     *  đúng bước đó. Hail đã bỏ, không còn freeze Hail. */
+    private static void releaseFreezeThenAdb(Context app,
+            boolean relTermux, boolean relAdb) {
+        String[] ids = {"termux", "adb_shell"};
+        boolean[] want = {relTermux, relAdb};
+        int[] gens = new int[2];
+        long[] tokens = new long[2];
+        for (int i = 0; i < 2; i++) {
             if (!want[i]) continue;
             gens[i] = bumpCompGen(ids[i]);
             mark(ids[i], "stopping", "Đang tắt " + c(ids[i]).labelVi
@@ -948,35 +936,35 @@ public final class BootstrapManager {
         }
         LANES.execute(() -> {
             try {
-                for (int i = 0; i < 2; i++) {
-                    if (plan[i] == null || gens[i] != compGen(ids[i])) continue;
+                if (relTermux && gens[0] == compGen("termux")) {
                     String cause = "";
                     try {
                         JSONObject r = NearRootManager.helperFreeze(app,
-                                new JSONObject().put("package", plan[i][1]), true);
+                                new JSONObject().put("package",
+                                        "com.termux"), true);
                         if (!r.optBoolean("ok", false))
                             cause = r.optString("error",
-                                    "freeze_" + plan[i][1] + "_failed");
+                                    "freeze_com.termux_failed");
                     } catch (Exception e) {
-                        cause = "freeze_" + plan[i][1] + "_failed:"
+                        cause = "freeze_com.termux_failed:"
                                 + e.getClass().getSimpleName() + ":"
                                 + e.getMessage();
                     }
-                    verifyRelease(app, ids[i], ids[i], "frozen",
-                            c(ids[i]).labelVi + " đã đóng băng (suspended=true)",
-                            gens[i], cause);
+                    verifyRelease(app, "termux", "termux", "frozen",
+                            "Termux đã đóng băng (suspended=true)",
+                            gens[0], cause);
                 }
-                if (relShizuku && gens[2] == compGen("shizuku")) {
+                if (relAdb && gens[1] == compGen("adb_shell")) {
                     String cause = "";
                     try { NearRootManager.unbind(app); }
                     catch (Exception e) {
-                        cause = "unbind_failed:"
+                        cause = "adb_disconnect_failed:"
                                 + e.getClass().getSimpleName() + ":"
                                 + e.getMessage();
                     }
-                    verifyRelease(app, "shizuku", "shizuku_bind", "off",
-                            "Đã ngắt bind Shizuku (shellReady=false)",
-                            gens[2], cause);
+                    verifyRelease(app, "adb_shell", "adb_shell", "off",
+                            "Đã ngắt ADB shell (shellReady=false)",
+                            gens[1], cause);
                 }
             } finally {
                 for (long token : tokens)
@@ -1015,17 +1003,14 @@ public final class BootstrapManager {
                         "VLM đã tắt (process không chạy), xóa ảnh tạm", cg);
             } finally { FloatingButton.phoneOpFinished(token); }
         }
-        // Freeze Termux/Hail + ngắt bind Shizuku TUẦN TỰ một làn:
-        // freeze cần shell còn bind (bản cũ ba làn song song, unbind
-        // có thể thắng cuộc đua làm freeze fail). Lỗi freeze nêu
-        // package + nguyên nhân trong dòng degraded, không nuốt.
+        // Freeze Termux + ngắt ADB TUẦN TỰ một làn: freeze cần
+        // shell còn nối. Hail/Shizuku đã bỏ (releaseHail cũ bỏ qua).
         boolean relTermux = req.optBoolean("releaseTermux", false);
-        boolean relHail = req.optBoolean("releaseHail", false);
-        boolean relShizuku = req.optBoolean("releaseShizuku", false);
-        if (relTermux || relHail || relShizuku) {
-            lanes += (relTermux ? 1 : 0) + (relHail ? 1 : 0)
-                    + (relShizuku ? 1 : 0);
-            releaseFreezeThenShizuku(app, relTermux, relHail, relShizuku);
+        boolean relAdb = req.optBoolean("releaseAdbShell", false)
+                || req.optBoolean("releaseShizuku", false);
+        if (relTermux || relAdb) {
+            lanes += (relTermux ? 1 : 0) + (relAdb ? 1 : 0);
+            releaseFreezeThenAdb(app, relTermux, relAdb);
         }
         if (req.optBoolean("releaseTailscale", false)) { lanes++; releaseLane("tailscale", cg -> {
             SharedPreferences p=app.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
@@ -1045,7 +1030,7 @@ public final class BootstrapManager {
                         : "VPN đã tắt (đọc lại mạng thật)");
             }
         }); }
-        // releaseShizuku đã gộp vào làn tuần tự freeze->unbind ở trên.
+        // releaseAdbShell đã gộp vào làn tuần tự freeze->disconnect.
         // Release rỗng không công bố mốc helper (không khung 0 giây).
         if (lanes > 0) {
             // Mốc helper công bố sau cùng: khung UI mở ra đã thấy dòng
@@ -1095,7 +1080,7 @@ public final class BootstrapManager {
                     "Ngân hàng đang mở: không tạo màn hình ảo", t0);
             return;
         }
-        laneShizuku(app, gen, true, compGen("shizuku"));
+        laneAdbShell(app, gen, true, compGen("adb_shell"));
         if (cg != compGen("virtual_display")) return;
         if (BankMode.isActive(app)) {
             markGen("virtual_display", cg, "suspended_bank",
@@ -1105,7 +1090,7 @@ public final class BootstrapManager {
         try { JSONObject r=NearRootManager.virtualDisplay(app,new JSONObject().put("action","create"));
             markGen("virtual_display", cg, r.optBoolean("ok",false)?"ready":"degraded",
                  r.optBoolean("ok",false)?"Đã tạo, xong việc release-helper sẽ đóng":"Tạo chưa đạt: "+r.optString("error",""), t0);
-        } catch(Exception e){ markGen("virtual_display", cg,"degraded","Cần Shizuku sống: "+e.getClass().getSimpleName(),t0); }
+        } catch(Exception e){ markGen("virtual_display", cg,"degraded","Cần ADB shell nối: "+e.getClass().getSimpleName(),t0); }
     }
     private static void sleep(long ms) {
         try { Thread.sleep(ms); } catch (InterruptedException e) {
@@ -1155,14 +1140,17 @@ public final class BootstrapManager {
                     helper ? "Phiên helper đang mở"
                             : on ? "Chưa mở, chỉ khi việc cần" : "Đã kết thúc", 0);
             boolean shell = NearRootManager.shellReady();
-            boolean binder = NearRootManager.binderAlive();
-            mark("shizuku", shell ? "ready" : binder ? "degraded"
+            boolean connected = NearRootManager.adbConnected();
+            mark("adb_shell", shell ? "ready" : connected ? "degraded"
                             : on ? "not_needed" : "off",
-                    shell ? "Shell đã bind (probe thật)"
-                            : binder ? "Binder còn sống, shell chưa bind"
+                    shell ? "ADB shell UID 2000 đang nối (probe thật)"
+                            : connected ? "ADB đang nối, shell chưa sẵn"
                             : on ? "Chưa mở, chỉ khi việc cần" : "Đã tắt (probe thật)", 0);
-            for (String[] hp : new String[][]{{"hail","com.aistra.hail"},
-                    {"termux","com.termux"}}) {
+            boolean paired = AdbShellManager.paired(app);
+            mark("adb_pair", paired ? (on ? "ready" : "off") : "not_needed",
+                    paired ? "Đã ghép ADB một lần · tự nối lại"
+                            : "Chưa ghép ADB · nhập mã 6 số một lần khi cần shell", 0);
+            for (String[] hp : new String[][]{{"termux","com.termux"}}) {
                 JSONObject probe = NearRootManager
                         .packageFreezeProbe(app, hp[1]);
                 boolean installed = probe.optBoolean("installed", true);

@@ -29,7 +29,7 @@ BUILD_STEP=0
 progress() { # step completed title
   BUILD_STEP="$1"
   python3 "$ROOT/aegis_progress.py" emit --agent Code-Main --state processing \
-    --title "$3" --detail "Build APK 0.9.115 (versionCode 139): $3" \
+    --title "$3" --detail "Build APK 0.9.116 (versionCode 140): $3" \
     --done-detail "Đã xong $2/6 bước build" \
     --next-detail "Bước build tiếp theo hoặc UI/Debug kiểm" \
     --step "$1" --total 6 --completed "$2" \
@@ -64,28 +64,37 @@ echo "[2/6] aapt2 link (manifest + resources -> APK khung + R.java)"
   --java "$WORK/gen" \
   --min-sdk-version 30 \
   --target-sdk-version 34 \
-  --version-code 139 \
-  --version-name "0.9.115" \
+  --version-code 140 \
+  --version-name "0.9.116" \
   -o "$WORK/unsigned.apk" \
   "$WORK/res-compiled/res.zip"
 
 progress 3 2 "Build: biên dịch Java"
-echo "[3/6] aidl + javac (Shizuku API 13.1.5, Maven Central, MIT)"
-mkdir -p "$WORK/aidl-gen" "$WORK/libs"
-for aar in "$ROOT"/libs/shizuku/*-13.1.5.aar; do
+echo "[3/6] javac (ADB nhúng libadb-android 3.1.1, xem libs/adb/LICENSES.md)"
+# Dependency pin SHA-256: thiếu/sai thì fetch từ nguồn chính thức.
+bash "$ROOT/scripts/fetch-adb-libs.sh"
+mkdir -p "$WORK/libs"
+for aar in "$ROOT"/libs/adb/*.aar; do
   name="$(basename "$aar" .aar)"
   mkdir -p "$WORK/libs/$name"
   unzip -oq "$aar" classes.jar -d "$WORK/libs/$name"
+  unzip -oq "$aar" 'jni/*' -d "$WORK/libs/$name" 2>/dev/null || true
 done
-SHIZUKU_JARS="$(find "$WORK/libs" -name classes.jar | sort | paste -sd: -)"
-"$BT/aidl" -I"$SRC/aidl" -o"$WORK/aidl-gen" "$SRC/aidl/vn/hao/phonecontrol/IShellService.aidl"
-find "$SRC/java" "$WORK/gen" "$WORK/aidl-gen" -name '*.java' > "$WORK/sources.txt"
+cp "$ROOT"/libs/adb/*.jar "$WORK/libs/"
+# D8 (build-tools 34) NPE trên MethodParameters name_index=0 của
+# enum libadb/spake2: gỡ thuộc tính hỏng khỏi bản copy build-work
+# (jar gốc libs/adb đã pin SHA-256 không đụng). Xem script.
+# shellcheck disable=SC2046
+python3 "$ROOT/scripts/strip_null_method_parameters.py" \
+  $(find "$WORK/libs" -name '*.jar' | sort)
+ADB_JARS="$(find "$WORK/libs" -name '*.jar' | sort | paste -sd: -)"
+find "$SRC/java" "$WORK/gen" -name '*.java' > "$WORK/sources.txt"
 # sherpa-onnx Java API (nếu đã chuẩn bị)
 if [ -d "$ROOT/local-ai/components/java-api" ]; then
   find "$ROOT/local-ai/components/java-api" -name '*.java' >> "$WORK/sources.txt"
 fi
 "$JAVA_HOME/bin/javac" --release 11 -encoding UTF-8 \
-  -classpath "$ANDROID_JAR:$SHIZUKU_JARS" \
+  -classpath "$ANDROID_JAR:$ADB_JARS" \
   -d "$WORK/classes" \
   @"$WORK/sources.txt"
 
@@ -93,23 +102,28 @@ progress 4 3 "Build: tạo classes.dex"
 echo "[4/6] d8 -> classes.dex"
 # shellcheck disable=SC2046
 "$BT/d8" --min-api 30 --lib "$ANDROID_JAR" --output "$WORK/dex" \
-  $(find "$WORK/classes" -name '*.class') $(find "$WORK/libs" -name classes.jar | sort)
+  $(find "$WORK/classes" -name '*.class') $(find "$WORK/libs" -name '*.jar' | sort)
 
 progress 5 4 "Build: đóng gói + zipalign"
 echo "[5/6] đóng gói + zipalign"
 cp "$WORK/unsigned.apk" "$WORK/packaged.apk"
-(cd "$WORK/dex" && zip -q "$WORK/packaged.apk" classes.dex)
-# Thư viện native arm64: llama + sherpa-onnx, đóng gói lib/arm64-v8a/
-if [ -d "$SRC/jniLibs/arm64-v8a" ]; then
-  if [ "${AEGIS_NO_NATIVE:-0}" = "1" ]; then
-    echo "AEGIS_NO_NATIVE=1: bỏ native arm64 cho emulator x86_64"
-  else
-  mkdir -p "$WORK/native/lib/arm64-v8a"
+# classes*.dex: min-api 30 native multidex; hiện 1 dex nhưng
+# thêm dependency vượt 64K method refs thì không được rơi dex phụ.
+(cd "$WORK/dex" && zip -q "$WORK/packaged.apk" classes*.dex)
+# Native ADB (conscrypt/spake2) arm64 + x86_64 luôn đóng gói:
+# máy thật arm64, emulator x86_64 đều chạy được ghép/nối ADB.
+mkdir -p "$WORK/native/lib/arm64-v8a" "$WORK/native/lib/x86_64"
+for abi in arm64-v8a x86_64; do
+  find "$WORK/libs" -path "*/jni/$abi/*.so" \
+    -exec cp {} "$WORK/native/lib/$abi/" \;
+done
+# Native arm64 llama + sherpa-onnx (AEGIS_NO_NATIVE=1 bỏ phần này
+# cho emulator, native ADB ở trên vẫn giữ).
+if [ -d "$SRC/jniLibs/arm64-v8a" ] && [ "${AEGIS_NO_NATIVE:-0}" != "1" ]; then
   cp "$SRC"/jniLibs/arm64-v8a/*.so "$WORK/native/lib/arm64-v8a/" 2>/dev/null || true
-  (cd "$WORK/native" && zip -q -r "$WORK/packaged.apk" lib)
-  ls -lh "$WORK/native/lib/arm64-v8a/"
-  fi
 fi
+(cd "$WORK/native" && zip -q -r "$WORK/packaged.apk" lib)
+ls -lh "$WORK/native/lib/arm64-v8a/" "$WORK/native/lib/x86_64/"
 "$BT/zipalign" -f -p 4 "$WORK/packaged.apk" "$WORK/aligned.apk"
 
 progress 6 5 "Build: ký + kiểm chứng APK"

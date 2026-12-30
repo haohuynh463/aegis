@@ -10,8 +10,7 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.lang.reflect.Method;
 
-/** Bridge chạy bằng app_process dưới shell UID 2000 qua Shizuku newProcess.
- * Dự phòng khi Shizuku UserService không khởi động trên Android/HyperOS mới. */
+/** Bridge app_process dưới shell UID 2000 qua ADB nhúng stream. */
 public final class VdBridge {
     public static void main(String[] args) throws Exception {
         System.err.println("VdBridge start");

@@ -1058,7 +1058,45 @@ public class MainActivity extends Activity {
                 TextView d=text(c.optString("labelVi","")+": "+c.optString("detailVi",""),14,MUTED,false);
                 d.setPadding(0,dp(8),0,dp(8)); securityCard.addView(d);
                 if("accessibility".equals(id)) securityCard.addView(secondaryButton("Mở cài đặt Trợ năng",v->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))),margins());
-                else if("shizuku".equals(id)) securityCard.addView(secondaryButton("Mở Shizuku để cấp quyền",v->{Intent i=getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api"); if(i!=null)startActivity(i);}),margins());
+                else if("adb_shell".equals(id)||"adb_pair".equals(id)){
+                    // Ghép ADB một lần ngay trong Aegis: mã 6 số
+                    // Hào đọc trong Cài đặt, không lưu/log/relay.
+                    TextView guide=text("Cài đặt > Tùy chọn nhà phát triển > Gỡ lỗi không dây > Ghép nối thiết bị bằng mã ghép nối. Nhập IP:cổng và mã 6 số hiện trên màn hình vào đây (một lần duy nhất, sau đó Aegis tự nối lại).",13,MUTED,false);
+                    guide.setPadding(0,dp(4),0,dp(8)); securityCard.addView(guide);
+                    EditText hostPort=new EditText(this);
+                    hostPort.setHint("IP:cổng (ví dụ 192.168.1.5:37123)");
+                    hostPort.setTextColor(TEXT); hostPort.setHintTextColor(MUTED);
+                    securityCard.addView(hostPort,margins());
+                    EditText code=new EditText(this);
+                    code.setHint("Mã ghép 6 số");
+                    code.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+                    code.setTextColor(TEXT); code.setHintTextColor(MUTED);
+                    securityCard.addView(code,margins());
+                    securityCard.addView(secondaryButton("Ghép ADB một lần",v->{
+                        String hp=hostPort.getText().toString().trim();
+                        String cd=code.getText().toString().trim();
+                        code.setText("");
+                        int colon=hp.lastIndexOf(':');
+                        if(colon<=0){ Toast.makeText(this,"Nhập IP:cổng đúng định dạng",Toast.LENGTH_LONG).show(); return; }
+                        String host=hp.substring(0,colon).trim();
+                        int port;
+                        try{ port=Integer.parseInt(hp.substring(colon+1).trim()); }
+                        catch(Exception e){ Toast.makeText(this,"Cổng không hợp lệ",Toast.LENGTH_LONG).show(); return; }
+                        Toast.makeText(this,"Đang ghép ADB…",Toast.LENGTH_SHORT).show();
+                        new Thread(()->{
+                            String msg;
+                            try{
+                                org.json.JSONObject r=NearRootManager.pair(this,new org.json.JSONObject().put("host",host).put("port",port).put("code",cd));
+                                msg=r.optBoolean("ok",false)?"Đã ghép ADB, shell UID 2000 sẵn sàng":"Ghép chưa đạt: "+r.optString("error","unknown");
+                            }catch(Exception e){ msg="Ghép lỗi: "+e.getClass().getSimpleName(); }
+                            String fmsg=msg; runOnUiThread(()->{ Toast.makeText(this,fmsg,Toast.LENGTH_LONG).show(); refresh(); });
+                        },"adb-pair-ui").start();
+                    }),margins());
+                    securityCard.addView(secondaryButton("Mở cài đặt nhà phát triển",v->{
+                        try{ startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)); }
+                        catch(Exception e){ startActivity(new Intent(Settings.ACTION_SETTINGS)); }
+                    }),margins());
+                }
                 else if("tailscale".equals(id)) securityCard.addView(secondaryButton("Mở Tailscale để xác nhận VPN",v->{Intent i=getPackageManager().getLaunchIntentForPackage("com.tailscale.ipn"); if(i!=null)startActivity(i);}),margins());
                 else securityCard.addView(secondaryButton("Mở cài đặt app",v->startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())))),margins());
             }

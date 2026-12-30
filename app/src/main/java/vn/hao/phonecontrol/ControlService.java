@@ -83,6 +83,7 @@ public class ControlService extends Service {
     }
 
     private void startSession() {
+        AppState.token(this);
         createChannel();
         startForeground(NOTIF_ID, buildNotification());
         if (server == null) server = new HttpServer(this);

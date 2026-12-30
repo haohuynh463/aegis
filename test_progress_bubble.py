@@ -192,7 +192,7 @@ for needle in (
         "scheduleAutoIdle(ctx, gen, stateName, autoIdleMs)",
         "Chưa biết tổng bước: hiện bước thật + giây, không bịa %",
         "private static int[] mainVisualBoundsNow()",
-        "bubbleScroll.fullScroll(View.FOCUS_DOWN)",
+        "scroll.fullScroll(View.FOCUS_DOWN)",
         "Math.min(screenH - dp(base, 8), dp(base, 360))",
         '"bubblePinnedAnimated", false',
         # 9 UI FAIL 0.9.112
@@ -735,7 +735,7 @@ check("6 disabled unfreeze enable+unsuspend",
 check("6 endHelper readback",
       "adb_wifi_readback_mismatch" in _java["PrivilegeManager"]
       and "tailscale_still_on_readback" in _java["PrivilegeManager"]
-      and "shizuku_still_alive_readback" in _java["PrivilegeManager"])
+      and "adb_shell_still_connected_readback" in _java["PrivilegeManager"])
 check("6 bank giữa chừng dừng async",
       "cancelHelperTaps" in _java["BankMode"]
       and "HELPER_TAP_STOPPED_BANK" in _java["PrivilegeManager"]

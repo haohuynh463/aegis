@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Fault-injection Debug-Device 0.9.112 (logic/static, KHÔNG chạm máy).
 
-Phạm vi đúng chỗ lỗi máy thật trong evidence-0.9.112/REPORT.md:
-freeze Hail/Termux (command_denied:su), Shizuku shell bind fail,
+Phạm vi đúng chỗ lỗi máy thật trong evidence-0.9.112/REPORT.md,
+chuẩn 0.9.116 (Shizuku/Hail đã bỏ, ADB nhúng + hail_removed):
+freeze Termux (command_denied:su), ADB shell bind/probe uid fail,
 cleanVerified không giả, biên nhận hash/thiếu/tắt dở, CleanOff tắt
 hẳn + bật lại, kéo icon (terminal UP/CANCEL/dock/clamp/bubble),
 panel Danh sách AI cập nhật ngay khi emit + registry bền qua cài đè.
@@ -11,7 +12,7 @@ Cách chạy an toàn pha không chạm điện thoại:
     AEGIS_PROGRESS=0 python3 test_fault_device_09112.py
 Thu mọi FAIL trong một lượt (không dừng ca đầu), exit 1 nếu có FAIL.
 Đây là cổng logic trước máy thật: PASS ở đây KHÔNG chứng minh được
-HyperOS overlay/Shizuku/Hail freeze thật/ngân hàng/pin — các mục đó
+HyperOS overlay/ADB nhúng freeze thật/ngân hàng/pin — các mục đó
 chỉ chứng minh bằng kế hoạch máy thật một đầu mối sau khi cổng đạt.
 """
 import os
@@ -96,7 +97,7 @@ def guard_denies(command):
 
 
 internal = []
-for pkg in ("com.aistra.hail", "com.termux"):
+for pkg in ("com.termux",):
     internal += [
         f"am force-stop {pkg}",
         f"pm suspend --user 0 {pkg}",
@@ -109,8 +110,15 @@ templates = ("am force-stop ", "pm suspend --user 0 ",
              "pm unsuspend --user 0 ", "pm enable --user 0 ",
              "pm disable-user --user 0 ")
 bad = {c: guard_denies(c) for c in internal if guard_denies(c)}
-check("1 freeze Hail/Termux: lệnh nội bộ không bị guard tự chặn",
-      all(t in NR for t in templates) and not bad,
+# Hail/Shizuku đã bỏ + protected: lệnh chạm hai package đó phải bị
+# guard chặn, endpoint hail trả hail_removed thay vì freeze Hail.
+removed_cmds = [f"pm suspend --user 0 {pkg}" for pkg in
+                ("com.aistra.hail", "moe.shizuku.privileged.api")]
+check("1 freeze Termux qua ADB nhúng: lệnh nội bộ không bị guard tự "
+      "chặn; Hail/Shizuku bị chặn + hail_removed",
+      all(t in NR for t in templates) and not bad
+      and all(guard_denies(c) for c in removed_cmds)
+      and "hail_removed_use_helper_freeze_adb_embedded" in NR,
       f"bị chặn {bad} (REPORT 0.9.112: freeze_*.failed:"
       "IllegalArgumentException:command_denied:su)")
 
@@ -167,44 +175,54 @@ end = sl(PM, "private static synchronized JSONObject endHelperInternal",
 heavy = sl(CO, "private static void queueHeavy", "public static JSONObject status")
 freeze_apps = sl(PM, "private static void freezeHelperApps",
                  "private static synchronized JSONObject endHelper")
-# Canonical 0.9.114+: endHelper freeze batch (freezeHelperApps ->
-# helperFreeze ensure/teardown) TRƯỚC unbind/stop Shizuku và restore
-# dev; heavy freeze -> unbind -> tắt dev/a11y -> ngắt VPN.
-check("5 thứ tự tắt helper: freeze trước tắt Shizuku/dev (endHelper) "
-      "và trước unbind (CleanOff heavy)",
+# Canonical 0.9.116: endHelper freeze batch (freezeHelperApps ->
+# freezePackages ensure/teardown ADB nhúng) TRƯỚC unbind/stopAdbShell
+# và restore dev; heavy freeze -> unbind -> tắt dev/a11y -> ngắt VPN.
+check("5 thứ tự tắt helper: freeze Termux trước ngắt ADB/dev "
+      "(endHelper) và trước unbind (CleanOff heavy)",
       "NearRootManager.freezePackages(ctx," in freeze_apps
+      and 'new String[]{"com.termux"}' in freeze_apps
       and order(end, "freezeHelperApps(ctx, err);",
                 "NearRootManager.unbind(ctx)",
-                "stopShizukuServer(ctx, null)", "adb_wifi_enabled")
+                "stopAdbShell(ctx, null)", "adb_wifi_enabled")
       and order(heavy, "NearRootManager.freezePackages(", "NearRootManager.unbind(app)",
                 "restoreDevTarget(app, err)", "DISCONNECT_VPN"))
 
-# ---------- 6-9. Shizuku shell bind fail ----------
+# ---------- 6-9. ADB nhúng bind/probe fail ----------
 bind = sl(NR, "private static synchronized JSONObject bindInternal",
-          "private static JSONObject execViaNewProcess")
-check("6 bind chưa cấp quyền: lỗi có tên, không tự xin quyền/dialog nền",
-      "shizuku_permission_not_granted_no_auto_request" in bind
-      and "Shizuku.requestPermission" not in bind)
-check("7 bind probe newProcess fail: UserService latch timeout có tên, "
-      "callback cũ bị token chặn",
-      "execViaNewProcess(\"id\"" in bind
-      and "shizuku_user_service_bind_timeout" in bind
-      and "token != bindToken" in bind
-      and "latch.await(35" in bind)
-dead = sl(NR, "addBinderDeadListener", "addRequestPermissionResultListener")
+          "private static synchronized JSONObject shellExec")
+check("6 bind chưa ghép: lỗi adb_pairing_required có tên, không tự "
+      "ghép/dialog nền trong bind",
+      "adb_pairing_required_needs_user_code" in bind
+      and "AdbPairingRequiredException" in bind
+      and "requestPermission(ctx)" not in bind
+      and "Shizuku.requestPermission" not in NR)
+check("7 bind probe uid fail: exec id + uid=2000 mới ready, fail thì "
+      "disconnect + lỗi có tên (không ready giả)",
+      'AdbShellManager.exec("id", 10000)' in bind
+      and '"uid=2000"' in bind
+      and "adb_shell_uid_probe_failed:" in bind
+      and "AdbShellManager.disconnect();" in bind
+      and '"alreadyBound", true' in bind)
+unbind = sl(NR, "public static synchronized void unbind",
+            "// ---------- Đường canonical")
 status_nr = sl(NR, "public static JSONObject status", "public static JSONArray helperCatalog")
-check("8 binder chết: xóa shell+fallback, status shellReady không true giả",
-      "shell = null" in dead and "shellFallbackBound = false" in dead
-      and ('put("shellReady", shellReady())' in status_nr
-           or "binderAlive()" in sl(status_nr, '"shellReady"')),
-      "status shellReady còn là shell!=null||shellFallbackBound "
-      "không kèm binderAlive -> probe biên nhận/endHelper đọc ready giả "
-      "trong cửa sổ listener chưa chạy")
+check("8 ngắt ADB: unbind disconnect thật, status shellReady/"
+      "adbConnected/adbPaired đọc từ AdbShellManager (không true giả)",
+      "AdbShellManager.disconnect();" in unbind
+      and 'put("shellReady", shellReady())' in status_nr
+      and 'put("adbConnected", adbConnected())' in status_nr
+      and "public static boolean shellReady()" in NR
+      and "return AdbShellManager.isConnected();" in NR)
 shell_exec = sl(NR, "private static synchronized JSONObject shellExec",
                 "private static synchronized JSONObject vdBridge")
-check("9 shellExec bind fail: lỗi shizuku_shell_unavailable có nguyên nhân, "
-      "không fallback su",
-      "shizuku_shell_unavailable:" in shell_exec
+check("9 shellExec chưa nối: bind lại, fail lỗi adb_shell_unavailable "
+      "có nguyên nhân; stream chết disconnect, không fallback su/"
+      "không tự chạy lại lệnh",
+      "adb_shell_unavailable:" in shell_exec
+      and "JSONObject bound = bind(ctx);" in shell_exec
+      and "adb_shell_exec_failed:" in shell_exec
+      and "AdbShellManager.disconnect();" in shell_exec
       and not re.search(r'new String\[\]\{"su"|ProcessBuilder\("su"|"su -c', NR))
 
 # ---------- 10-11. cleanVerified không giả ----------
@@ -237,7 +255,8 @@ check("11 cleanVerified source: status=stored&&!heavy&&dirtyReasons rỗng, "
       and "&& !heavyPending && reasons.length() == 0" in status_co
       and 'reasons.put(devTarget(ctx, 2) == 0 ? "adb_wifi_on"' in CO
       and "devAtTarget(app)" in heavy
-      and 'reasons.put("shizuku_shell_still_bound")' in CO
+      and 'reasons.put("adb_shell_still_connected")' in CO
+      and 'reasons.put("shizuku_shell_still_bound")' not in CO
       and ".putBoolean(K_CLEAN_VERIFIED, false)" in sl(
           CO, "public static void snapshotOnStart", "private static int getGlobal")
       and "err.length() == 0" in heavy and "freezeClean(app)" in heavy
@@ -331,27 +350,31 @@ check("16 heavy stale: cancel bump generation cả Bootstrap.start lẫn "
       and "LocalAgent.enabled && !ShutdownReceipt.shutdownInProgress()"
       in CO)
 items = sl(SR, "private static final String[][] ITEMS", "private static final Object LOCK")
-check("20 sequencer biên nhận: freeze termux/hail trước shizuku_bind, "
-      "deadline từng mục + tổng, unknown không thành ok",
-      order(items, '"termux"', '"hail"', '"shizuku_bind"', '"relay"')
+check("20 sequencer biên nhận: freeze termux/adb_pair trước "
+      "adb_shell readback, không còn hail/shizuku_bind, deadline "
+      "từng mục + tổng, unknown không thành ok",
+      order(items, '"termux"', '"adb_pair"', '"adb_shell"', '"relay"')
+      and '"hail"' not in items and '"shizuku_bind"' not in items
       and "ITEM_DEADLINE_MS = 15000" in SR
       and "TOTAL_DEADLINE_MS = 120000" in SR
       and 'if (after == null || !after.optBoolean("readable", false)) '
           'return "unknown";' in SR)
-# 0.9.115 P1: teardown Stop fail + dev restored vẫn FAIL vì binder sống.
+# 0.9.115 P1 -> 0.9.116: teardown disconnect fail + dev restored
+# vẫn FAIL vì ADB còn nối (adb_shell readback).
 _td = sl(NR, "public static JSONObject teardownEnsured",
-         "private static IShellService requireShell")
-def _teardown_ok(dev_restored, shell_ready, binder_alive, temp_removed):
-    return dev_restored and not shell_ready and not binder_alive and temp_removed
-check("28 teardown P1: Stop fail+dev restored+binder sống => FAIL, "
-      "dirtyReasons/probe, ok gồm !binderAlive",
+         "private static final Pattern SU_TOKEN")
+def _teardown_ok(dev_restored, shell_ready, adb_connected, temp_removed):
+    return dev_restored and not shell_ready and not adb_connected and temp_removed
+check("28 teardown P1: disconnect fail+dev restored+adb còn nối => "
+      "FAIL, dirtyReasons/probe, ok gồm !connectedNow",
       not _teardown_ok(True, False, True, True)
       and _teardown_ok(True, False, False, True)
       and "boolean ok = devRestored && !shellReadyNow" in _td
-      and "&& !binderAliveNow && tempA11yRemoved" in _td
-      and '"shizuku_server_still_alive"' in _td
+      and "&& !connectedNow && tempA11yRemoved" in _td
+      and '"adb_shell_still_connected"' in _td
+      and '"adb_shell_still_bound"' in _td
       and '"dirtyReasons"' in _td and '"probe"' in _td
-      and '"serverStopped", !binderAliveNow' in _td)
+      and '"serverStopped", !connectedNow' in _td)
 # 0.9.115 P2: adb_wifi đọc lỗi unknown/-1, không default 0 off giả.
 _adb = sl(SR, 'case "adb_wifi":', 'case "accessibility":')
 check("29 biên nhận adb_wifi đọc lỗi => unknown/-1 không off giả",
