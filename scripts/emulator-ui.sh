@@ -200,13 +200,19 @@ def wait_for(name, pred, deadline_s=60):
             fl = floating(last)
             key = (fl.get("state"), fl.get("visible"),
                    fl.get("detailBubbleVisible"),
-                   fl.get("bubbleAutoHidden"), fl.get("attachCount"))
+                   fl.get("bubbleAutoHidden"), fl.get("attachCount"),
+                   fl.get("bubbleRootVisibility"),
+                   fl.get("bubbleRootWidth"), fl.get("bubbleRootHeight"),
+                   fl.get("bubbleGlobalVisible"),
+                   fl.get("bubbleRootAlpha"))
             if not seen or seen[-1][1] != key:
                 seen.append((round(t0, 3), key,
                              round(time.time() - t0, 3)))
                 print(f"wait {name}: state={key[0]} visible={key[1]} "
                       f"bubble={key[2]} autoHidden={key[3]} "
-                      f"attach={key[4]} status_s={seen[-1][2]}",
+                      f"attach={key[4]} rootVis={key[5]} "
+                      f"rootWH={key[6]}x{key[7]} global={key[8]} "
+                      f"alpha={key[9]} status_s={seen[-1][2]}",
                       flush=True)
             if pred(last):
                 return last
@@ -246,7 +252,11 @@ def progress(state, title, detail, done, nxt, step, completed):
           f"visible={fl.get('visible')} "
           f"bubble={fl.get('detailBubbleVisible')} "
           f"autoHidden={fl.get('bubbleAutoHidden')} "
-          f"attach={fl.get('attachCount')}", flush=True)
+          f"attach={fl.get('attachCount')} "
+          f"rootVis={fl.get('bubbleRootVisibility')} "
+          f"rootWH={fl.get('bubbleRootWidth')}x{fl.get('bubbleRootHeight')} "
+          f"global={fl.get('bubbleGlobalVisible')} "
+          f"alpha={fl.get('bubbleRootAlpha')}", flush=True)
     return out
 
 def shot(name):
