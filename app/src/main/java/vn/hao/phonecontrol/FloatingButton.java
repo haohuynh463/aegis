@@ -39,6 +39,8 @@ public final class FloatingButton {
     private static AfkSlideView idleButton;
     private static Button cancelButton;
     private static Button confirmButton;
+    private static LinearLayout choiceRow;
+    private static String choiceCardId = "";
     private static LinearLayout actionRow;
     private static TextView bubbleArrow;
     private static Context appContext;
@@ -784,6 +786,9 @@ public final class FloatingButton {
             .put("labelVi", stateLabel)
             .put("animated", isAnimatedState(state))
             .put("elapsedMs", now - stateSinceMs)
+            .put("confirmCardPending", appContext == null ? ""
+                    : ConfirmCardQueue.pending(appContext) == null ? ""
+                    : ConfirmCardQueue.pending(appContext).optString("id"))
             .put("relayConnected", AppState.relayConnected)
             .put("relayStaleSec", AppState.relayStaleSec())
             .put("progressPendingSync", AppState.progressPendingSync)
@@ -3635,6 +3640,48 @@ public final class FloatingButton {
                     cl.cancelLeftMarginDp);
             cancelButton.setLayoutParams(lp);
         }
+        // Thẻ lựa chọn chờ Hào: hiện 3 nút trong panel, chọn xong
+        // ghi bền + báo Lead qua status, không tự làm trước.
+        org.json.JSONObject card = appContext == null ? null
+                : ConfirmCardQueue.pending(appContext);
+        if (choiceRow != null) {
+            String cid = card == null ? "" : card.optString("id");
+            if (!cid.equals(choiceCardId)) {
+                choiceCardId = cid;
+                choiceRow.removeAllViews();
+                if (card != null && appContext != null) {
+                    org.json.JSONArray ch = card.optJSONArray("choices");
+                    if (ch != null) for (int i = 0; i < ch.length(); i++) {
+                        final String choice = ch.optString(i);
+                        Button b = new Button(appContext);
+                        b.setAllCaps(false);
+                        b.setText(choice);
+                        b.setContentDescription("choice-" + choice);
+                        b.setMinHeight(dp(appContext, 48));
+                        b.setOnClickListener(v -> {
+                            try { ConfirmCardQueue.choose(appContext, cid, choice); }
+                            catch (Throwable ignored) {}
+                            choiceCardId = "";
+                            updateConfirmVisibility();
+                        });
+                        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT);
+                        blp.topMargin = dp(appContext, 6);
+                        choiceRow.addView(b, blp);
+                    }
+                }
+            }
+            choiceRow.setVisibility(expanded && card != null
+                    ? View.VISIBLE : View.GONE);
+            if (card != null && confirmText != null) {
+                confirmText.setText(card.optString("titleVi")
+                        + "\n" + card.optString("detailVi"));
+                confirmText.setVisibility(expanded ? View.VISIBLE : View.GONE);
+                if (confirmScroll != null) confirmScroll.setVisibility(
+                        expanded ? View.VISIBLE : View.GONE);
+            }
+        }
         if (actionRow != null)
             actionRow.setVisibility(AegisLogic.actionRowVisible(
                     showText, showConfirm, showCancel)
@@ -4103,6 +4150,14 @@ public final class FloatingButton {
                 0, dp(base, 48), 1f);
         cancelLp.leftMargin = dp(base, 4);
         confirmButtons.addView(cancelButton, cancelLp);
+        // Thẻ xác nhận nhiều lựa chọn (vd dọn APK): nút xếp dọc
+        // dưới hàng Xác nhận/Hủy, dựng lại khi thẻ chờ đổi.
+        choiceRow = new LinearLayout(base);
+        choiceRow.setOrientation(LinearLayout.VERTICAL);
+        choiceRow.setVisibility(View.GONE);
+        actionRow.addView(choiceRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
         // Hào chốt 29/12/2026: bỏ thẻ trạng thái lớn trùng icon/nhật ký.
         // Chỉ giữ hàng Xác nhận/Hủy khi thật cần; chỗ trống dành nhật ký.
         LinearLayout.LayoutParams actionRowLp = new LinearLayout.LayoutParams(
