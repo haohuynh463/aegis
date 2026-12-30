@@ -46,6 +46,9 @@ for m in re.finditer(r'text="Bật AI"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\
 else:
     sys.exit("không thấy nút Bật AI trong dump")
 PY
+grep -q "checklist-accessibility-" "$OUT/01-main.xml" || fail "checklist 14 dòng không hiện ở menu chính trước khi bật"
+grep -q "checklist-tailscale-" "$OUT/01-main.xml" || fail "checklist thiếu dòng Tailscale"
+grep -q "checklist-bank_clean-" "$OUT/01-main.xml" || fail "checklist thiếu dòng ngân hàng sạch"
 read -r PX PY < "$OUT/tap-power.txt"
 adb_t shell input tap "$PX" "$PY"
 sleep 5
@@ -222,6 +225,46 @@ for page, key, visible_key in (
         # là bằng chứng chính, dump chỉ đối chiếu khi có.
         print(f"agents dump chứa tab: {'Danh sách AI' in xml}")
 
+
+# P0 regression tắt -> bật -> tắt: process sống, không crash lặp,
+# checklist vẫn hiện, nút đổi đúng trạng thái thật.
+def dump_xml(name):
+    subprocess.run(["adb","shell","uiautomator","dump","/sdcard/window_dump.xml"],
+                   timeout=30, check=False, capture_output=True)
+    subprocess.run(["adb","pull","/sdcard/window_dump.xml",f"{OUT}/{name}.xml"],
+                   timeout=30, check=False, capture_output=True)
+    return open(f"{OUT}/{name}.xml",encoding="utf-8",errors="ignore").read()
+def tap_text(name,label,deadline=60):
+    import re as _re
+    end=time.time()+deadline
+    while time.time()<end:
+        xml=dump_xml(name)
+        m=_re.search(r'text="'+label+r'"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',xml)
+        if m:
+            x1,y1,x2,y2=map(int,m.groups());tap((x1+x2)//2,(y1+y2)//2);return xml
+        # nút có thể dưới fold: vuốt lên rồi thử lại
+        subprocess.run(["adb","shell","input","swipe","500","1600","500","700","300"],
+                       timeout=30,check=False,capture_output=True)
+        time.sleep(1)
+    raise SystemExit(f"EMULATOR-UI FAIL: không thấy nút {label}")
+def assert_alive():
+    r=subprocess.run(["adb","shell","pidof","vn.hao.phonecontrol"],
+                     timeout=30,capture_output=True,text=True)
+    assert r.stdout.strip(), "process chết sau tắt/bật (crash)"
+for cycle in (1,2):
+    subprocess.run(["adb","shell","am","start","-n",
+                    "vn.hao.phonecontrol/.MainActivity"],
+                   timeout=30,check=True,capture_output=True)
+    time.sleep(2)
+    tap_text(f"10-off-{cycle}","Tắt AI")
+    time.sleep(6);assert_alive();shot(f"10-off-{cycle}")
+    xml=dump_xml(f"10-off-{cycle}")
+    assert "Bật AI" in xml, f"cycle {cycle}: tắt xong không hiện Bật AI"
+    assert "checklist-tailscale-" in xml, "checklist mất sau tắt"
+    if cycle==1:
+        tap_text("11-on-again","Bật AI");time.sleep(5);assert_alive()
+        shot("11-on-again")
+print("EMULATOR-UI PASS tắt->bật->tắt không crash, checklist luôn hiện")
 print("EMULATOR-UI PASS processing->done giữ->processing, "
       "panel 3 tab tap thật, Danh sách AI đủ 7")
 PY
