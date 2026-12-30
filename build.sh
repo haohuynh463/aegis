@@ -5,11 +5,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 TOOLS="${ANDROID_TOOLS:-$HOME/workspace/tools/android}"
-if [ -z "${JAVA_HOME:-}" ] && [ -d "$TOOLS/jdk17" ]; then export JAVA_HOME="$TOOLS/jdk17"; fi
-export PATH="${JAVA_HOME:+$JAVA_HOME/bin:}$PATH"
-SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$TOOLS/sdk}}"
-BT="$SDK/build-tools/34.0.0"
-ANDROID_JAR="$SDK/platforms/android-34/android.jar"
+export JAVA_HOME="$TOOLS/jdk17"
+export PATH="$JAVA_HOME/bin:$PATH"
+BT="$TOOLS/sdk/build-tools/34.0.0"
+ANDROID_JAR="$TOOLS/sdk/platforms/android-34/android.jar"
 SRC="$ROOT/app/src/main"
 OUT="$ROOT/dist"
 WORK="$ROOT/build-work"
@@ -22,9 +21,8 @@ APK="$OUT/phone-control-debug.apk"
 BUILD_STEP=0
 progress() { # step completed title
   BUILD_STEP="$1"
-  [ "${AEGIS_PROGRESS:-1}" = "0" ] && return 0
   python3 "$ROOT/aegis_progress.py" emit --agent Code-Android --state processing \
-    --title "$3" --detail "Build APK 0.9.114 (versionCode 138): $3" \
+    --title "$3" --detail "Build APK 0.9.115 (versionCode 139): $3" \
     --done-detail "Đã xong $2/6 bước build" \
     --next-detail "Bước build tiếp theo hoặc UI/Debug kiểm" \
     --step "$1" --total 6 --completed "$2" \
@@ -33,7 +31,6 @@ progress() { # step completed title
 }
 progress_fail() {
   code=$?
-  [ "${AEGIS_PROGRESS:-1}" = "0" ] && exit "$code"
   python3 "$ROOT/aegis_progress.py" emit --agent Code-Android --state stuck \
     --title "Build APK bị kẹt" --detail "Bước $BUILD_STEP/6 thoát mã $code" \
     --next-detail "Đọc log build, sửa lỗi rồi build lại" \
@@ -60,15 +57,14 @@ echo "[2/6] aapt2 link (manifest + resources -> APK khung + R.java)"
   --java "$WORK/gen" \
   --min-sdk-version 30 \
   --target-sdk-version 34 \
-  --version-code 138 \
-  --version-name "0.9.114" \
+  --version-code 139 \
+  --version-name "0.9.115" \
   -o "$WORK/unsigned.apk" \
   "$WORK/res-compiled/res.zip"
 
 progress 3 2 "Build: biên dịch Java"
 echo "[3/6] aidl + javac (Shizuku API 13.1.5, Maven Central, MIT)"
 mkdir -p "$WORK/aidl-gen" "$WORK/libs"
-ls "$ROOT"/libs/shizuku/*-13.1.5.aar >/dev/null 2>&1 || bash "$ROOT/scripts/fetch-shizuku.sh"
 for aar in "$ROOT"/libs/shizuku/*-13.1.5.aar; do
   name="$(basename "$aar" .aar)"
   mkdir -p "$WORK/libs/$name"

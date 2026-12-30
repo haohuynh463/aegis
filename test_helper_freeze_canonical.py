@@ -82,6 +82,14 @@ check("teardown chỉ đụng server ensure đã bật, khôi phục dev snapsho
       '"server_not_started_by_ensure"' in NR
       and "restoreDevSnapshot(ctx, snap)" in NR
       and "stopShizukuServer(ctx, abort)" in NR)
+_td = NR.split("public static JSONObject teardownEnsured")[1].split(
+    "private static IShellService requireShell")[0]
+check("teardown P1 Stop fail+dev restored+binder sống => FAIL "
+      "dirtyReasons/probe gồm !binderAlive",
+      "&& !binderAliveNow && tempA11yRemoved" in _td
+      and '"shizuku_server_still_alive"' in _td
+      and '"dirtyReasons"' in _td and '"probe"' in _td
+      and not (True and not False and not True and True))
 check("helperFreeze đơn lẻ ensure + teardown phần đã bật",
       "helperFreezeInternal(ctx, req, freeze," in NR
       and "teardownEnsured(ctx, ensure, null)" in NR)

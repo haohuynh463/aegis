@@ -477,6 +477,40 @@ public final class AegisLogicTest {
                         t0 + 10, "processing") == 0
                 && AegisLogic.phaseQueueDelayMs("done", t0, t0 + 10,
                         "done") == 0);
+        check("bước con cùng state giữ 1,5s, heartbeat trùng áp ngay, "
+                + "stuck/phone-op chen ngay",
+                AegisLogic.phaseQueueDelayMs("processing", t0,
+                        t0 + 100, "processing", true)
+                        == AegisLogic.PHASE_MIN_HOLD_MS - 100
+                && AegisLogic.phaseQueueDelayMs("processing", t0,
+                        t0 + AegisLogic.PHASE_MIN_HOLD_MS,
+                        "processing", true) == 0
+                && AegisLogic.phaseQueueDelayMs("processing", t0,
+                        t0 + 100, "processing", false) == 0
+                && AegisLogic.phaseQueueDelayMs("processing", t0,
+                        t0 + 100, "stuck", true) == 0
+                && AegisLogic.phaseQueueDelayMs("processing", t0,
+                        t0 + 100, "executing", true) == 0
+                && AegisLogic.phaseHoldBeforeNextMs("processing",
+                        "processing", true)
+                        == AegisLogic.PHASE_MIN_HOLD_MS
+                && AegisLogic.phaseHoldBeforeNextMs("processing",
+                        "processing", false) == 0);
+        check("heartbeat khôi phục cả done/idle nhịp chậm 1s",
+                AegisLogic.heartbeatRuns(false, false, "done")
+                && AegisLogic.heartbeatRuns(false, false, "idle")
+                && !AegisLogic.heartbeatRuns(false, false, "stuck")
+                && AegisLogic.heartbeatIntervalMs(false, false,
+                        "done") == 1000L
+                && AegisLogic.heartbeatIntervalMs(true, false,
+                        "processing") == 50L);
+        check("validator done bắt doneDetail, detail không thay",
+                AegisLogic.progressValidationError("done", 4, 4, 4,
+                        0, 0, "Lead", "Xong", "đang làm", "",
+                        "", "", 1000) != null
+                && AegisLogic.progressValidationError("done", 4, 4, 4,
+                        0, 0, "Lead", "Xong", "", "xong thật",
+                        "", "", 1000) == null);
         check("stuck/confirmation/phone-op chen ngay cả khi giữ done",
                 AegisLogic.phasePreemptsHold("stuck")
                 && AegisLogic.phasePreemptsHold("needs_confirmation")

@@ -3,11 +3,18 @@ on:
   push:
   pull_request:
   workflow_dispatch:
-permissions: {}
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  packages: write
+  actions: write
+  checks: write
+  statuses: write
 jobs:
   unit:
-    permissions: { contents: read }
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -20,6 +27,8 @@ jobs:
           python3 test_fault_round3.py
           python3 test_shutdown_receipt.py
           python3 test_helper_freeze_canonical.py
+          python3 test_fault_device_09112.py
+          python3 test_debug_logic_0112.py
           python3 test_icon_bubble_offline.py
           mkdir -p /tmp/aegis-test
           javac -encoding UTF-8 -d /tmp/aegis-test app/src/main/java/vn/hao/phonecontrol/AegisLogic.java app/src/main/java/vn/hao/phonecontrol/AgentRegistry.java tests/AegisLogicTest.java tests/AgentRegistryTest.java tests/AgentRegistryLegacyPersistTest.java
@@ -27,8 +36,8 @@ jobs:
           java -cp /tmp/aegis-test vn.hao.phonecontrol.AgentRegistryTest
           java -cp /tmp/aegis-test vn.hao.phonecontrol.AgentRegistryLegacyPersistTest
   emulator:
-    permissions: { contents: read }
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -47,19 +56,19 @@ jobs:
       - name: Build APK
         env: { AEGIS_PROGRESS: "0" }
         run: bash build.sh
-      - name: Emulator instrumentation smoke (KVM)
+      - name: Emulator Tier A UI (KVM, API 34 google_apis)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
           arch: x86_64
           target: google_apis
-          script: bash scripts/emulator-smoke.sh
+          disable-animations: true
+          script: bash scripts/emulator-ui.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: emulator-evidence
           path: |
-            emulator-home.png
-            emulator-window.xml
+            emulator-evidence/**
             dist/phone-control-debug.apk
           if-no-files-found: ignore

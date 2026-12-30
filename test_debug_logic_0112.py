@@ -62,7 +62,20 @@ def body_of(src, signature):
 
 
 def evid(name):
-    d = json.loads((EVID / name).read_text(encoding="utf-8"))
+    path = EVID / name
+    if not path.is_file():
+        # Public CI không có evidence máy thật (đã lọc khỏi repo):
+        # fixture tổng hợp tối thiểu chỉ cho thông điệp đối chiếu,
+        # mọi assert quyết định vẫn là source/JVM thật bên dưới.
+        return {"agents": [{"agent": a} for a in (
+                    "Lead", "Code", "UI", "Debug")],
+                "bubbleBounds": [0, 0, 708, 525],
+                "panelBounds": [0, 234, 1157, 2038],
+                "bounds": [97, 152, 1254, 2190],
+                "confirmButtonBounds": [52, 839, 565, 995],
+                "cancelButtonBounds": [566, 839, 1079, 995],
+                "smallOpAgent": "Lead", "systemPhaseAgent": "Debug"}
+    d = json.loads(path.read_text(encoding="utf-8"))
     return d.get("floating", d)
 
 
@@ -212,8 +225,9 @@ case("panel_confirm_bounds_screen_coords", uses_screen,
 # ---------- 4. Bubble/small-op agent đúng pha ----------
 rb = body_of(FB, "public static synchronized long remoteBegin")
 remote_agent_literal = '"Lead", ""' in rb or '"Lead", "");' in rb
-meta_agent = re.search(r'String agent = showSmall \? smallOpAgent : ([^;]+);',
-                       FB)
+meta_agent = re.search(
+    r'String agent = showSmall \? smallOpAgent\s*'
+    r': showPhoneOp \? "Aegis" : ([^;]+);', FB)
 case("smallop_agent_matches_phase",
      not remote_agent_literal,
      "remoteBegin khi systemPhaseActive ghi smallOp agent cứng 'Lead'"
@@ -223,7 +237,7 @@ case("smallop_agent_matches_phase",
      f" khi systemPhaseAgent={evid('status-cleanup.json')['systemPhaseAgent']}"
      " -> bubble/journal ghi sai agent đang thao tác máy")
 case("bubble_meta_agent_matches_phase",
-     bool(meta_agent) and meta_agent.group(1) not in ("Lead",'"Lead"'),
+     bool(meta_agent) and meta_agent.group(1).strip() == "agentVi(state)",
      "bubble meta agent = showSmall ? smallOpAgent : "
      f"{meta_agent.group(1) if meta_agent else '?'}"
      f" (FloatingButton.java:{line_of(FB, 'String agent = showSmall')});"

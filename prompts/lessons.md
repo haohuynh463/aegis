@@ -273,3 +273,16 @@ Lead + Code2 (Android/icon/panel; helper/AI/playbook), UI2 (màn hình chính/b�
 - Registry chỉ Lead+6: prune legacy ở mọi đường vào/ra + canonicalize alias progress, không để Debug/Build sống qua cài đè.
 - Freeze cần ensureShell canonical trước freeze; CleanOff không tắt dev/gỡ Trợ năng trước khi đóng băng xong. HELPER_TAP async sau helper-end có thể bật lại ADB/Gỡ lỗi Wi-Fi: readback sau chờ, không tin snapshot tức thì.
 - Không Wi-Fi thì dừng chạm máy, chuẩn bị một APK gộp + checklist; Robolectric không KVM/dependency thì JVM logic/persist test, ghi giới hạn thật.
+
+## 0.9.115 (30/12/2026)
+- teardownEnsured ok phải gồm !binderAlive khi ensure tự bật server:
+  Stop fail + dev restored + shell unbind vẫn FAIL, kèm dirtyReasons/probe.
+- ShutdownReceipt adb_wifi đọc lỗi/thiếu khóa = unknown/-1, không
+  default 0 thành off giả.
+- Bước con cùng state giữ bubble đủ 1,5s (detailChanged), heartbeat
+  trùng áp ngay, stuck/confirmation/phone-op chen ngay; heartbeat
+  khôi phục icon cả done/idle nhịp 1s; validator done bắt doneDetail
+  (detail không thay); prune legacy registry persist ngay khi pruned>0.
+- Emulator Tier A scripts/emulator-ui.sh trong Actions KVM thay smoke:
+  bật AI thật, overlay/a11y, token adb root, progress done giữ, panel
+  3 tab tap thật theo bounds statusJson, artifact status/dump/screenshot.

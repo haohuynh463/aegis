@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# Tier A emulator UI (API 34 google_apis, KVM trong Actions):
+# cài APK, cấp overlay/Trợ năng, bật AI thật bằng chạm nút Bật AI,
+# lấy token qua adb root, POST progress processing -> done giữ ->
+# processing hiện lại, mở panel bằng chạm đúp icon thật, chạm thật
+# 3 tab Nhật ký/Helper/Danh sách AI, assert statusJson + dump +
+# screenshot artifact. Không Robolectric. Mọi chờ có deadline.
+set -euo pipefail
+PKG="vn.hao.phonecontrol"
+APK="${1:-dist/phone-control-debug.apk}"
+OUT="${EMULATOR_EVIDENCE_DIR:-emulator-evidence}"
+mkdir -p "$OUT"
+fail() { echo "EMULATOR-UI FAIL: $*" >&2; exit 1; }
+adb_t() { timeout 30 adb "$@"; }
+
+adb_t wait-for-device
+# Tắt animation để tap/assert ổn định.
+for k in window_animation_scale transition_animation_scale animator_duration_scale; do
+  adb_t shell settings put global "$k" 0 >/dev/null || true
+done
+adb_t install -r "$APK" | tee "$OUT/install.log"
+grep -q "Success" "$OUT/install.log" || fail "install không Success"
+# Cấp overlay + quyền runtime/secure qua adb (emulator, không máy thật).
+adb_t shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow || true
+adb_t shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
+adb_t shell pm grant "$PKG" android.permission.WRITE_SECURE_SETTINGS || true
+adb_t shell pm grant "$PKG" android.permission.RECORD_AUDIO || true
+# Trợ năng thật: đăng ký đúng service của Aegis rồi bật.
+adb_t shell settings put secure enabled_accessibility_services \
+  "$PKG/$PKG.ControlAccessibilityService"
+adb_t shell settings put secure accessibility_enabled 1
+adb_t shell am start -n "$PKG/.MainActivity" >/dev/null
+sleep 3
+adb_t exec-out screencap -p > "$OUT/01-main.png"
+adb_t shell uiautomator dump /sdcard/window_dump.xml >/dev/null
+adb_t pull /sdcard/window_dump.xml "$OUT/01-main.xml" >/dev/null
+
+# Chạm thật nút Bật AI theo bounds trong dump (không POST thay).
+python3 - "$OUT/01-main.xml" <<'PY' > "$OUT/tap-power.txt"
+import re, sys
+xml = open(sys.argv[1], encoding="utf-8").read()
+for m in re.finditer(r'text="Bật AI"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml):
+    x1, y1, x2, y2 = map(int, m.groups())
+    print((x1 + x2) // 2, (y1 + y2) // 2)
+    break
+else:
+    sys.exit("không thấy nút Bật AI trong dump")
+PY
+read -r PX PY < "$OUT/tap-power.txt"
+adb_t shell input tap "$PX" "$PY"
+sleep 5
+adb_t shell pidof "$PKG" >/dev/null || fail "process chết sau Bật AI"
+adb_t exec-out screencap -p > "$OUT/02-ai-on.png"
+
+# Token qua adb root (google_apis cho root); không in token ra log.
+adb_t root >/dev/null || true
+adb_t wait-for-device
+TOKEN=""
+for i in $(seq 1 30); do
+  TOKEN="$(adb_t shell cat "/data/data/$PKG/shared_prefs/phone_control.xml" 2>/dev/null \
+    | grep -oE '[0-9a-f]{48}' | head -1 || true)"
+  [ -n "$TOKEN" ] && break
+  sleep 2
+done
+[ -n "$TOKEN" ] || fail "không lấy được token qua adb root"
+adb_t forward tcp:8765 tcp:8765 >/dev/null
+
+# Toàn bộ assert HTTP/status/tap tab bằng python có deadline riêng.
+TOKEN="$TOKEN" OUT="$OUT" timeout 240 python3 - <<'PY'
+import json, os, subprocess, time, urllib.request
+
+OUT = os.environ["OUT"]
+TOKEN = os.environ["TOKEN"]
+BASE = "http://127.0.0.1:8765"
+SESSION = f"emu-{int(time.time())}"
+seq = 0
+
+def req(method, path, body=None):
+    r = urllib.request.Request(BASE + path, method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": "Bearer " + TOKEN,
+                 "Content-Type": "application/json"})
+    with urllib.request.urlopen(r, timeout=15) as resp:
+        return json.loads(resp.read().decode())
+
+def status(name):
+    st = req("GET", "/local/status")
+    with open(f"{OUT}/{name}.json", "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False, indent=1)
+    return st
+
+def floating(st):
+    return st.get("floating") or {}
+
+def wait_for(name, pred, deadline_s=60):
+    end = time.time() + deadline_s
+    last = None
+    while time.time() < end:
+        try:
+            last = status(name)
+            if pred(last):
+                return last
+        except Exception as e:
+            last = {"error": type(e).__name__}
+        time.sleep(1)
+    raise SystemExit(f"EMULATOR-UI FAIL: chờ {name} quá {deadline_s}s: "
+                     f"{json.dumps(last, ensure_ascii=False)[:800]}")
+
+def progress(state, title, detail, done, nxt, step, completed):
+    global seq
+    seq += 1
+    out = req("POST", "/local/progress", {
+        "state": state, "titleVi": title, "detailVi": detail,
+        "doneDetailVi": done, "nextDetailVi": nxt,
+        "stepCurrent": step, "stepTotal": 2,
+        "completedSteps": completed, "subCurrent": completed,
+        "subTotal": 2, "agentVi": "Debug-Device",
+        "progressSession": SESSION, "progressSeq": seq,
+        "timeoutMs": 180000})
+    assert out.get("ok"), f"progress {state} bị từ chối: {out}"
+    return out
+
+def shot(name):
+    with open(f"{OUT}/{name}.png", "wb") as f:
+        subprocess.run(["adb", "exec-out", "screencap", "-p"],
+                       stdout=f, timeout=30, check=True)
+    subprocess.run(["adb", "shell", "uiautomator", "dump",
+                    "/sdcard/window_dump.xml"],
+                   timeout=30, check=False, capture_output=True)
+    subprocess.run(["adb", "pull", "/sdcard/window_dump.xml",
+                    f"{OUT}/{name}.xml"], timeout=30, check=False,
+                   capture_output=True)
+
+def tap(x, y):
+    subprocess.run(["adb", "shell", "input", "tap", str(int(x)), str(int(y))],
+                   timeout=30, check=True)
+
+# AI bật thật: phiên HTTP sống + icon nổi visible.
+st = wait_for("03-status-ai-on",
+              lambda s: floating(s).get("visible") is True)
+assert floating(st).get("overlayPermission"), "overlay chưa cấp"
+
+# processing -> bubble hiện.
+progress("processing", "Debug emulator: bước 1",
+         "Kiểm tra bubble processing trên emulator",
+         "Chưa xong bước nào", "Phát done giữ 4,5 giây", 1, 0)
+st = wait_for("04-processing",
+              lambda s: floating(s).get("state") == "processing"
+              and floating(s).get("detailBubbleVisible") is True, 30)
+shot("04-processing")
+
+# done -> giữ icon+bubble, sau 2 giây vẫn done (chưa auto-idle).
+progress("done", "Debug emulator: xong",
+         "Đã kiểm tra processing", "Processing hiện bubble thật",
+         "Phát processing lại", 2, 2)
+st = wait_for("05-done",
+              lambda s: floating(s).get("state") == "done"
+              and floating(s).get("visible") is True
+              and floating(s).get("detailBubbleVisible") is True, 30)
+shot("05-done")
+time.sleep(2)
+st = status("06-done-held")
+assert floating(st).get("state") == "done", \
+    f"done không giữ đủ: {floating(st).get('state')}"
+
+# processing sau done -> hiện lại (không GONE/mất icon).
+progress("processing", "Debug emulator: chạy lại",
+         "Kiểm tra processing sau done hiện lại",
+         "Done đã giữ đủ", "Mở panel chạm 3 tab", 1, 0)
+st = wait_for("07-processing-again",
+              lambda s: floating(s).get("state") == "processing"
+              and floating(s).get("visible") is True
+              and floating(s).get("detailBubbleVisible") is True, 30)
+shot("07-processing-again")
+
+# Danh sách AI: đủ 7 Lead+6, mỗi thẻ có active/off rõ.
+agents = floating(st).get("agents") or []
+names = [a.get("agent") for a in agents]
+assert names == ["Lead", "Code-Android", "Code-Helper", "UI-Panel",
+                 "UI-Icon", "Debug-Logic", "Debug-Device"], names
+assert all(isinstance(a.get("active"), bool) for a in agents), agents
+dbg = [a for a in agents if a["agent"] == "Debug-Device"][0]
+assert dbg["active"] is True, f"Debug-Device phải active: {dbg}"
+
+# Mở panel bằng chạm đúp icon thật (bounds từ statusJson).
+bounds = floating(st).get("mainVisualBounds") or []
+assert len(bounds) == 4 and bounds[0] >= 0, f"icon bounds sai: {bounds}"
+cx, cy = (bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2
+for attempt in range(3):
+    subprocess.run(["adb", "shell",
+                    f"input tap {cx} {cy}; input tap {cx} {cy}"],
+                   timeout=30, check=True)
+    try:
+        st = wait_for("08-panel-open",
+                      lambda s: floating(s).get("expanded") is True, 10)
+        break
+    except SystemExit:
+        if attempt == 2:
+            raise
+        time.sleep(1)
+shot("08-panel-open")
+
+# Chạm thật từng tab theo bounds statusJson, assert panelPage.
+for page, key, visible_key in (
+        ("journal", "journalTabBounds", "journalVisible"),
+        ("helper", "helperTabBounds", "helperVisible"),
+        ("agents", "agentsTabBounds", "agentsVisible")):
+    b = floating(st).get(key) or []
+    assert len(b) == 4 and b[0] >= 0, f"{key} sai: {b}"
+    tap((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
+    st = wait_for(f"09-panel-{page}",
+                  lambda s, p=page, v=visible_key:
+                  floating(s).get("panelPage") == p
+                  and floating(s).get(v) is True, 20)
+    shot(f"09-panel-{page}")
+    if page == "agents":
+        agents = floating(st).get("agents") or []
+        assert len(agents) == 7, agents
+        xml = open(f"{OUT}/09-panel-agents.xml", encoding="utf-8",
+                   errors="ignore").read()
+        # Dump có thể không chứa accessibility overlay; statusJson
+        # là bằng chứng chính, dump chỉ đối chiếu khi có.
+        print(f"agents dump chứa tab: {'Danh sách AI' in xml}")
+
+print("EMULATOR-UI PASS processing->done giữ->processing, "
+      "panel 3 tab tap thật, Danh sách AI đủ 7")
+PY
+
+if adb_t logcat -d | grep -E "FATAL EXCEPTION" | grep -q "$PKG"; then
+  adb_t logcat -d > "$OUT/logcat.txt" || true
+  fail "fatal crash trong logcat"
+fi
+adb_t logcat -d > "$OUT/logcat.txt" || true
+echo "emulator-ui OK, evidence: $OUT"
+ls -l "$OUT"

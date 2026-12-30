@@ -1017,16 +1017,49 @@ public final class NearRootManager {
                 tempA11yRemoved =
                         !BankMode.isAccessibilityListed(ctx);
             }
-            boolean ok = devRestored && !shellReady()
-                    && tempA11yRemoved;
+            // P1 0.9.115: ensure đã tự bật server thì ok BẮT BUỘC
+            // binder chết thật. Stop fail + dev restored + shell
+            // unbind vẫn là FAIL (server còn sống = chưa teardown),
+            // không clean giả. dirtyReasons nêu đúng mục còn bẩn,
+            // probe đọc lại binder/shell/dev sau teardown.
+            boolean binderAliveNow = binderAlive();
+            boolean shellReadyNow = shellReady();
+            org.json.JSONArray dirtyReasons =
+                    new org.json.JSONArray();
+            if (binderAliveNow)
+                dirtyReasons.put("shizuku_server_still_alive");
+            if (shellReadyNow)
+                dirtyReasons.put("shizuku_shell_still_bound");
+            if (!devRestored)
+                dirtyReasons.put("dev_snapshot_not_restored");
+            if (!tempA11yRemoved)
+                dirtyReasons.put("temp_accessibility_still_listed");
+            if (!stop.optBoolean("ok", false))
+                dirtyReasons.put("shizuku_stop_failed:"
+                        + stop.optString("error", "unknown"));
+            boolean ok = devRestored && !shellReadyNow
+                    && !binderAliveNow && tempA11yRemoved;
+            JSONObject probe = new JSONObject()
+                    .put("binderAlive", binderAliveNow)
+                    .put("shellReady", shellReadyNow)
+                    .put("devRestored", devRestored)
+                    .put("tempAccessibilityRemoved", tempA11yRemoved)
+                    .put("stopOk", stop.optBoolean("ok", false))
+                    .put("source", "binderAlive+shellReady+devSnapshot"
+                            + " readback after teardown");
             return new JSONObject().put("ok", ok)
                     .put("tempAccessibilityRemoved", tempA11yRemoved)
+                    .put("dirtyReasons", dirtyReasons)
+                    .put("probe", probe)
+                    .put("binderAlive", binderAliveNow)
                     .put("error", ok ? ""
                             : "teardown_unverified:devRestored="
                                     + devRestored + " shellReady="
-                                    + shellReady() + " stopError="
+                                    + shellReadyNow
+                                    + " binderAlive=" + binderAliveNow
+                                    + " stopError="
                                     + stop.optString("error"))
-                    .put("serverStopped", !binderAlive())
+                    .put("serverStopped", !binderAliveNow)
                     .put("stop", stop)
                     .put("devRestored", devRestored)
                     .put("devNow", devSnapshot(ctx));

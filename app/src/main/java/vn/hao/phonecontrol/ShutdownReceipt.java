@@ -194,16 +194,53 @@ public final class ShutdownReceipt {
                             .put("aegisTurnedOn", aegisOn);
                 }
                 case "adb_wifi": {
-                    int dev = Settings.Global.getInt(app.getContentResolver(),
-                            Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0);
-                    int adb = Settings.Global.getInt(app.getContentResolver(),
-                            Settings.Global.ADB_ENABLED, 0);
-                    int wifi = Settings.Global.getInt(app.getContentResolver(),
-                            "adb_wifi_enabled", 0);
+                    // P2 0.9.115: đọc lỗi/thiếu khóa = unknown/-1,
+                    // KHÔNG default 0 thành off giả. getInt không
+                    // default ném SettingNotFoundException khi thiếu.
+                    int dev = -1, adb = -1, wifi = -1;
+                    String readError = "";
+                    try {
+                        dev = Settings.Global.getInt(
+                                app.getContentResolver(),
+                                Settings.Global
+                                        .DEVELOPMENT_SETTINGS_ENABLED);
+                    } catch (Exception e) {
+                        readError += "dev:" + e.getClass()
+                                .getSimpleName() + ";";
+                    }
+                    try {
+                        adb = Settings.Global.getInt(
+                                app.getContentResolver(),
+                                Settings.Global.ADB_ENABLED);
+                    } catch (Exception e) {
+                        readError += "adb:" + e.getClass()
+                                .getSimpleName() + ";";
+                    }
+                    try {
+                        wifi = Settings.Global.getInt(
+                                app.getContentResolver(),
+                                "adb_wifi_enabled");
+                    } catch (Exception e) {
+                        readError += "adb_wifi:" + e.getClass()
+                                .getSimpleName() + ";";
+                    }
+                    if (!readError.isEmpty() || dev < 0 || adb < 0
+                            || wifi < 0) {
+                        return probe(id, label, "unknown",
+                                "dev/adb/adb_wifi=" + dev + "/" + adb
+                                        + "/" + wifi
+                                        + " (-1=không đọc được) "
+                                        + readError,
+                                "Settings.Global no-default", false)
+                                .put("dev", dev).put("adb", adb)
+                                .put("adbWifi", wifi);
+                    }
                     boolean off = dev == 0 && adb == 0 && wifi == 0;
                     return probe(id, label, off ? "off" : "on",
                             "dev/adb/adb_wifi=" + dev + "/" + adb + "/" + wifi,
-                            "Settings.Global", true);
+                            "Settings.Global", true)
+                            .put("dev", dev).put("adb", adb)
+                            .put("adbWifi", wifi);
                 }
                 case "accessibility": {
                     boolean listed = BankMode.isAccessibilityListed(app);

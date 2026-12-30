@@ -502,7 +502,7 @@ with tempfile.TemporaryDirectory() as td:
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         import time as _t
-        _t.sleep(1.2)
+        _t.sleep(0.45)
         sidecar = json.loads(pathlib.Path(sf + ".watch.json")
                              .read_text(encoding="utf-8"))
         check("CLI watch heartbeat sidecar emits>=3",
@@ -538,6 +538,7 @@ for _name, _args, _kw in (
         ("completed>step 100% giả", ("processing", "x", "đang làm", 1, 4, 4, "", "Code"), {}),
         ("done total0", ("done", "x", "đã xong", 0, 0, 0, "", "Lead"), {"done_detail": "xong"}),
         ("done step<total", ("done", "x", "đã xong", 3, 4, 3, "", "Lead"), {"done_detail": "xong"}),
+        ("done thiếu doneDetail detail không thay", ("done", "x", "đã xong", 4, 4, 4, "", "Lead"), {}),
         ("sub bool", ("processing", "x", "đang làm", 1, 4, 0, "", "Code"), {"sub_current": True, "sub_total": 4}),
         ("sub float", ("processing", "x", "đang làm", 1, 4, 0, "", "Code"), {"sub_current": 1.5, "sub_total": 4}),
         ("state lạ", ("bogus", "x", "đang làm", 1, 4, 0, "", "Code"), {}),

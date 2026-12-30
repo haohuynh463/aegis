@@ -173,8 +173,21 @@ final class AegisLogic {
      *  cùng pha không kéo dài giữ. */
     static long phaseQueueDelayMs(String displayedState,
             long displayedSinceMs, long nowMs, String incomingState) {
+        return phaseQueueDelayMs(displayedState, displayedSinceMs,
+                nowMs, incomingState, false);
+    }
+
+    /** 0.9.115: bước con cùng state (detail/sub/title đổi) cũng
+     *  giữ pha/bước đang hiện đủ 1,5 giây để đọc, không chớp
+     *  bubble <1,5s. Heartbeat trùng hệt (detailChanged=false)
+     *  áp ngay tại chỗ. stuck/confirmation/phone-op
+     *  (phasePreemptsHold) chen ngay bất kể giữ. */
+    static long phaseQueueDelayMs(String displayedState,
+            long displayedSinceMs, long nowMs, String incomingState,
+            boolean detailChanged) {
         if (phasePreemptsHold(incomingState)) return 0L;
-        if (safe(incomingState).equals(safe(displayedState)))
+        if (safe(incomingState).equals(safe(displayedState))
+                && !detailChanged)
             return 0L;
         long hold = phaseMinHoldMs(displayedState);
         if (hold <= 0L || displayedSinceMs <= 0L) return 0L;
@@ -267,6 +280,21 @@ final class AegisLogic {
         return animated || phoneOpActive;
     }
 
+    /** 0.9.115: heartbeat khôi phục icon cả ở done/idle (root
+     *  GONE/rớt cửa sổ trong lúc giữ done 4,5s hoặc nghỉ idle
+     *  không chờ sự kiện kế tiếp). FloatingButton chạy nhịp
+     *  chậm 1 giây ở done/idle không phone-op, không 50ms. */
+    static boolean heartbeatRuns(boolean animated,
+            boolean phoneOpActive, String state) {
+        return animated || phoneOpActive
+                || "done".equals(state) || "idle".equals(state);
+    }
+
+    static long heartbeatIntervalMs(boolean animated,
+            boolean phoneOpActive, String state) {
+        return (animated || phoneOpActive) ? 50L : 1000L;
+    }
+
     /** Heartbeat giữa pha dài tự khôi phục icon nếu root mất/GONE/
      *  rớt cửa sổ/alpha 0 (ensureVisible tự chặn bank/AFK/tắt). */
     static boolean heartbeatShouldRestoreIcon(boolean rootPresent,
@@ -292,8 +320,14 @@ final class AegisLogic {
     /** Giữ pha prev bao lâu trước khi pha next được lên icon. */
     static long phaseHoldBeforeNextMs(String prevState,
             String nextState) {
-        if (phasePreemptsHold(nextState)
-                || safe(prevState).equals(safe(nextState)))
+        return phaseHoldBeforeNextMs(prevState, nextState, false);
+    }
+
+    static long phaseHoldBeforeNextMs(String prevState,
+            String nextState, boolean nextDetailChanged) {
+        if (phasePreemptsHold(nextState)) return 0L;
+        if (safe(prevState).equals(safe(nextState))
+                && !nextDetailChanged)
             return 0L;
         return phaseMinHoldMs(prevState);
     }
@@ -614,9 +648,10 @@ final class AegisLogic {
         }
         if ("stuck".equals(state) && safe(error).trim().isEmpty())
             return "missing_error";
+        // 0.9.115: done bắt doneDetail thật, detail đang-làm
+        // không thay được đã-xong.
         if ("done".equals(state)
-                && safe(doneDetail).trim().isEmpty()
-                && safe(detail).trim().isEmpty())
+                && safe(doneDetail).trim().isEmpty())
             return "missing_done_detail";
         return null;
     }

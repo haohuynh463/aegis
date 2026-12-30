@@ -409,9 +409,27 @@ public final class FloatingButton {
             // Phone-op ở done/idle/stuck cũng chạy heartbeat: glyph
             // + giây lane phải tăng, không đứng yên ở terminal.
             if (!AegisLogic.heartbeatRuns(isAnimatedState(state),
-                    phoneOpActive)) return;
+                    phoneOpActive, state)) return;
             heartbeatTick++;
             long now = System.currentTimeMillis();
+            if (!isAnimatedState(state) && !phoneOpActive) {
+                // done/idle: chỉ khôi phục icon nhịp 1 giây, không
+                // animation/50ms hao pin, không đổi pha/giây.
+                if (now - lastHeartbeatRestoreMs >= 1000
+                        && AegisLogic.heartbeatShouldRestoreIcon(
+                                root != null,
+                                root != null && root.getVisibility()
+                                        == View.VISIBLE,
+                                root != null
+                                        && root.isAttachedToWindow(),
+                                root != null && root.getAlpha() > 0f)) {
+                    lastHeartbeatRestoreMs = now;
+                    restoreIconVisibility(appContext);
+                }
+                main.postDelayed(this, AegisLogic
+                        .heartbeatIntervalMs(false, false, state));
+                return;
+            }
             // Giữa pha dài root bị GONE/rớt cửa sổ: tự khôi phục
             // tối đa 1 lần/giây, không chờ sự kiện pha kế tiếp.
             if (heartbeatTick % 20 == 0
@@ -854,6 +872,9 @@ public final class FloatingButton {
             .put("journalFlingPolicy", "fling_active_on_release_regardless_scrolled_away_no_auto_while_fling_or_before_settled_5000ms_from_stopped")
             .put("journalFlingActive", journalFlingActive)
             .put("panelTabs", new org.json.JSONArray().put("Nhật ký").put("Helper").put("Danh sách AI"))
+            .put("journalTabBounds", viewBoundsJson(journalTab, true, root))
+            .put("helperTabBounds", viewBoundsJson(helperTab, true, root))
+            .put("agentsTabBounds", viewBoundsJson(agentsTab, true, root))
             .put("helperPanelText", helperPanelText)
             .put("helperPanelRows", helperPanelRows)
             .put("helperPanelUpdatedAtMs", helperPanelUpdatedAtMs)
@@ -1112,6 +1133,7 @@ public final class FloatingButton {
             java.io.File v2 = new java.io.File(ctx.getFilesDir(),
                     AgentRegistry.PERSIST_FILE);
             boolean migratedAgents = false;
+            int prunedLegacyAgents = 0;
             if (v2.isFile()) {
                 try {
                     String content = new String(
@@ -1119,6 +1141,7 @@ public final class FloatingButton {
                             java.nio.charset.StandardCharsets.UTF_8);
                     AgentRegistry.RestoreResult rr =
                             agentsRegistry.restore(content);
+                    prunedLegacyAgents = rr.pruned;
                     if (!rr.error.isEmpty())
                         quarantineCorrupt(v2, "agents_v2");
                 } catch (Exception corrupt) {
@@ -1142,7 +1165,11 @@ public final class FloatingButton {
                         migratedAgents = true;
                 }
             }
-            if (migratedAgents) persistAgents(ctx);
+            // Prune legacy persist NGAY: file v2 còn thẻ legacy mà
+            // chỉ prune trong bộ nhớ thì cài đè/restart sau vẫn
+            // phải prune lại và file bẩn sống mãi.
+            if (migratedAgents || prunedLegacyAgents > 0)
+                persistAgents(ctx);
             synchronized (progressSeqSeen) {
                 for (java.util.Map.Entry<String, ProgressSeqEntry> en
                         : loadedSeq.entrySet()) {
@@ -2251,7 +2278,18 @@ public final class FloatingButton {
         item.timeoutMs = timeoutMs;
         item.gen = gen;
         item.enqueuedAtMs = now;
-        item.detailChanged = pendingProgressDetailChanged;
+        // Bước con cùng state: title/detail/step/completed/sub
+        // đổi so với pha ĐANG hiện cũng là detailChanged để giữ
+        // đủ 1,5s đọc (không chỉ sub/done/next từ leadProgress).
+        item.detailChanged = pendingProgressDetailChanged
+                || (s.equals(state) && (!item.msg.equals(stateLabel)
+                        || !item.detail.equals(detailLabel)
+                        || item.step != executionStepCurrent
+                        || item.completed != completedSteps
+                        || item.subCurrent != displayedSubCurrent
+                        || item.subTotal != displayedSubTotal
+                        || !item.doneDetail.equals(displayedDoneDetail)
+                        || !item.nextDetail.equals(displayedNextDetail)));
         pendingProgressDetailChanged = false;
         eventSeq++;
         stateEventSeq = eventSeq;
@@ -2325,11 +2363,12 @@ public final class FloatingButton {
                 schedulePhaseQueueLocked(AegisLogic.phaseQueueDelayMs(
                         state, displayPhaseSinceMs,
                         System.currentTimeMillis(),
-                        phaseQueue.peekFirst().state));
+                        phaseQueue.peekFirst().state,
+                        phaseQueue.peekFirst().detailChanged));
             return;
         }
         long delayMs = AegisLogic.phaseQueueDelayMs(state,
-                displayPhaseSinceMs, now, s);
+                displayPhaseSinceMs, now, s, item.detailChanged);
         if (delayMs <= 0) {
             applyPhaseLocked(item);
             return;
@@ -2435,9 +2474,11 @@ public final class FloatingButton {
                 || item.step != executionStepCurrent
                 || item.total != executionStepTotal
                 || item.completed != completedSteps;
-        // Đồng hồ giữ pha chỉ reset khi đổi pha thật; cập nhật
-        // cùng pha (bước con/%) không kéo dài thời gian giữ.
-        if (!stateName.equals(state)) displayPhaseSinceMs = now;
+        // Đồng hồ giữ pha reset khi đổi pha/bước con thật (pha
+        // vừa lên phải đủ 1,5s đọc); heartbeat trùng hệt
+        // (phaseChanged=false) không kéo dài giữ.
+        if (!stateName.equals(state) || phaseChanged)
+            displayPhaseSinceMs = now;
         // Terminal lên icon: xóa smallOp cũ không mới hơn pha này
         // để bubble done/stuck/cancelled không bị che. Giữ
         // lastSmallOpKey (dedupe) + token lane phone-op nguyên vẹn;
@@ -2496,8 +2537,10 @@ public final class FloatingButton {
             } else updateDetailBubble();
             updateCancelVisibility();
             if (AegisLogic.heartbeatRuns(isAnimatedState(stateName),
-                    phoneOpActive))
-                main.postDelayed(heartbeat, 50);
+                    phoneOpActive, stateName))
+                main.postDelayed(heartbeat, AegisLogic
+                        .heartbeatIntervalMs(isAnimatedState(stateName),
+                                phoneOpActive, stateName));
             long autoIdleMs = AegisLogic.autoIdleDelayMs(stateName);
             if (autoIdleMs > 0)
                 scheduleAutoIdle(ctx, gen, stateName, autoIdleMs);
@@ -2507,7 +2550,8 @@ public final class FloatingButton {
             QueuedPhase head = phaseQueue.peekFirst();
             schedulePhaseQueueLocked(AegisLogic.phaseQueueDelayMs(
                     stateName, displayPhaseSinceMs,
-                    System.currentTimeMillis(), head.state));
+                    System.currentTimeMillis(), head.state,
+                    head.detailChanged));
         }
     }
     /** Về idle sau done/cancelled/helper transient CHỈ khi thật hết

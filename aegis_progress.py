@@ -255,8 +255,8 @@ def validate_progress(state, step, total, completed, title="",
             return "thiếu next_detail (bước tiếp theo)"
     if state == "stuck" and not (error or "").strip():
         return "stuck thiếu error thật"
-    if state == "done" and not ((done_detail or detail or "").strip()):
-        return "done thiếu done_detail/detail đã xong thật"
+    if state == "done" and not (done_detail or "").strip():
+        return "done thiếu done_detail đã xong thật (detail không thay được)"
     return None
 
 
@@ -453,7 +453,7 @@ def run_command(cmd, agent="", title="", detail="", step=0, total=0,
              else max(step, done_steps) if _strict_int(step)
              and _strict_int(done_steps) else step,
              total, done_steps, "", agent,
-             done_detail=done_detail or detail,
+             done_detail=done_detail,
              next_detail=next_detail,
              sub_current=sub_current, sub_total=sub_total)
     else:

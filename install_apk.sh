@@ -9,7 +9,7 @@
 #                                         # ghim treo tới timeout 600s)
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-APK="$ROOT/dist/phone-control-0.9.114.apk"
+APK="$ROOT/dist/phone-control-0.9.115.apk"
 TERMINAL=0
 DRY_RUN=0
 for arg in "$@"; do

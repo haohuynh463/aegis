@@ -167,13 +167,17 @@ end = sl(PM, "private static synchronized JSONObject endHelperInternal",
 heavy = sl(CO, "private static void queueHeavy", "public static JSONObject status")
 freeze_apps = sl(PM, "private static void freezeHelperApps",
                  "private static synchronized JSONObject endHelper")
+# Canonical 0.9.114+: endHelper freeze batch (freezeHelperApps ->
+# helperFreeze ensure/teardown) TRƯỚC unbind/stop Shizuku và restore
+# dev; heavy freeze -> unbind -> tắt dev/a11y -> ngắt VPN.
 check("5 thứ tự tắt helper: freeze trước tắt Shizuku/dev (endHelper) "
       "và trước unbind (CleanOff heavy)",
-      "NearRootManager.helperFreeze(ctx," in freeze_apps
-      and order(end, "freezeHelperApps(ctx, err);\n        // Sau freeze",
-                "PKG_SHIZUKU", "adb_wifi_enabled")
-      and order(heavy, "helperFreeze(app,", "NearRootManager.unbind(app)",
-                "DISCONNECT_VPN"))
+      "NearRootManager.freezePackages(ctx," in freeze_apps
+      and order(end, "freezeHelperApps(ctx, err);",
+                "NearRootManager.unbind(ctx)",
+                "stopShizukuServer(ctx, null)", "adb_wifi_enabled")
+      and order(heavy, "NearRootManager.freezePackages(", "NearRootManager.unbind(app)",
+                '"adb_wifi_enabled", 0', "DISCONNECT_VPN"))
 
 # ---------- 6-9. Shizuku shell bind fail ----------
 bind = sl(NR, "private static synchronized JSONObject bindInternal",
@@ -223,11 +227,16 @@ check("10 cleanVerified mô phỏng: heavy/freeze thaw/dev=1/dev=-1/a11y/"
       and not clean_verified(a11y=True) and not clean_verified(helper=True)
       and not clean_verified(stored=False))
 status_co = sl(CO, "public static JSONObject status")
-check("11 cleanVerified source: status=stored&&!heavy&&!isDirty, "
+# Canonical 0.9.114+: status cleanVerified = stored && !heavy &&
+# dirtyReasons rỗng (dirtyReasons đọc thật thay isDirty boolean).
+check("11 cleanVerified source: status=stored&&!heavy&&dirtyReasons rỗng, "
       "snapshot Bật xóa stored, heavy clean gồm freezeClean+err rỗng, "
       "enforce ok chỉ khi verifiedNow&&!heavyPending",
-      "p.getBoolean(K_CLEAN_VERIFIED, false)\n                && !heavyPending && !isDirty(ctx)"
+      "boolean cleanVerified = p.getBoolean(K_CLEAN_VERIFIED, false)"
       in status_co
+      and "&& !heavyPending && reasons.length() == 0" in status_co
+      and 'reasons.put("adb_wifi_on")' in CO
+      and 'reasons.put("shizuku_shell_still_bound")' in CO
       and ".putBoolean(K_CLEAN_VERIFIED, false)" in sl(
           CO, "public static void snapshotOnStart", "private static int getGlobal")
       and "err.length() == 0" in heavy and "freezeClean(app)" in heavy
@@ -328,6 +337,31 @@ check("20 sequencer biên nhận: freeze termux/hail trước shizuku_bind, "
       and "TOTAL_DEADLINE_MS = 120000" in SR
       and 'if (after == null || !after.optBoolean("readable", false)) '
           'return "unknown";' in SR)
+# 0.9.115 P1: teardown Stop fail + dev restored vẫn FAIL vì binder sống.
+_td = sl(NR, "public static JSONObject teardownEnsured",
+         "private static IShellService requireShell")
+def _teardown_ok(dev_restored, shell_ready, binder_alive, temp_removed):
+    return dev_restored and not shell_ready and not binder_alive and temp_removed
+check("28 teardown P1: Stop fail+dev restored+binder sống => FAIL, "
+      "dirtyReasons/probe, ok gồm !binderAlive",
+      not _teardown_ok(True, False, True, True)
+      and _teardown_ok(True, False, False, True)
+      and "boolean ok = devRestored && !shellReadyNow" in _td
+      and "&& !binderAliveNow && tempA11yRemoved" in _td
+      and '"shizuku_server_still_alive"' in _td
+      and '"dirtyReasons"' in _td and '"probe"' in _td
+      and '"serverStopped", !binderAliveNow' in _td)
+# 0.9.115 P2: adb_wifi đọc lỗi unknown/-1, không default 0 off giả.
+_adb = sl(SR, 'case "adb_wifi":', 'case "accessibility":')
+check("29 biên nhận adb_wifi đọc lỗi => unknown/-1 không off giả",
+      '"unknown"' in _adb and "int dev = -1, adb = -1, wifi = -1" in _adb
+      and '"adb_wifi_enabled", 0' not in _adb
+      and "DEVELOPMENT_SETTINGS_ENABLED, 0" not in _adb
+      and "ADB_ENABLED, 0" not in _adb
+      and ".put(\"adbWifi\", wifi)" in _adb)
+check("30 prune legacy persist ngay khi restore pruned>0",
+      "prunedLegacyAgents = rr.pruned" in FB
+      and "migratedAgents || prunedLegacyAgents > 0" in FB)
 
 # ---------- 17-19. Kéo icon ----------
 def clamp(v, lo, hi):
