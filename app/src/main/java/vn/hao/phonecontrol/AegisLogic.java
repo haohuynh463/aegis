@@ -542,9 +542,13 @@ final class AegisLogic {
      *  duy nhất: validator progress, AgentRegistry.snapshot và
      *  FloatingButton.agentsJson đều lấy từ đây, không chép tay
      *  danh sách 4 AI cũ (Lead/Code/UI/Debug) ở nơi khác nữa. */
+    // Roster 30/12/2026: Code-Main (Android/panel/icon chính),
+    // Code-Sup (helper/relay/CleanOff), UI-Emulator (layout máy
+    // ảo), UI-Device (giao diện máy thật), Debug-Emulator
+    // (logic/emulator), Debug-Device (máy thật). Một owner/mảng.
     private static final String[] CANONICAL_AGENTS = {
-            "Lead", "Code-Android", "Code-Helper",
-            "UI-Panel", "UI-Icon", "Debug-Logic", "Debug-Device"};
+            "Lead", "Code-Main", "Code-Sup",
+            "UI-Emulator", "UI-Device", "Debug-Emulator", "Debug-Device"};
 
     /** Bản sao danh sách canonical (Lead + 6 subagent). */
     static String[] canonicalAgents() {
@@ -571,6 +575,13 @@ final class AegisLogic {
         String folded = a.replaceAll("[\\s_]+", "-");
         for (String c : CANONICAL_AGENTS)
             if (c.equalsIgnoreCase(folded)) return c;
+        // Migration alias cũ -> roster mới (registry bền cũ đọc lên
+        // tự chuyển thẻ, không mất dữ kiện/lỗi/startedAt).
+        if ("Code-Android".equalsIgnoreCase(folded)) return "Code-Main";
+        if ("Code-Helper".equalsIgnoreCase(folded)) return "Code-Sup";
+        if ("UI-Panel".equalsIgnoreCase(folded)) return "UI-Emulator";
+        if ("UI-Icon".equalsIgnoreCase(folded)) return "UI-Device";
+        if ("Debug-Logic".equalsIgnoreCase(folded)) return "Debug-Emulator";
         for (String legacy : new String[]{"Code", "UI", "Debug",
                 "Build", "Helper", "Aegis", "Chờ", "Nghiên cứu"})
             if (legacy.equalsIgnoreCase(a)) return legacy;
