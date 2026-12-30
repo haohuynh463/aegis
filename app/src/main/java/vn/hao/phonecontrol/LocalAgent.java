@@ -98,10 +98,10 @@ public final class LocalAgent {
             ShutdownReceipt.onEnabledProcessStart(ctx);
             BootstrapManager.reconcileOnProcessStart(ctx);
             enabledAt = SystemClock.uptimeMillis();
-            startIdleChecker(ctx);
-            if (!BankMode.isActive(ctx)) FloatingButton.start(ctx);
-            ScreenWake.acquire(ctx);
-            LocalModel.warmupAsync(ctx);
+            try { startIdleChecker(ctx); } catch (Throwable e4) { AppState.audit(ctx,"START_STEP_FAIL","0:"+e4.getClass().getSimpleName()); }
+            try { if (!BankMode.isActive(ctx)) FloatingButton.start(ctx); } catch (Throwable e8) { AppState.audit(ctx,"START_STEP_FAIL","4:"+e8.getClass().getSimpleName()); }
+            try { ScreenWake.acquire(ctx); } catch (Throwable e5) { AppState.audit(ctx,"START_STEP_FAIL","1:"+e5.getClass().getSimpleName()); }
+            try { LocalModel.warmupAsync(ctx); } catch (Throwable e6) { AppState.audit(ctx,"START_STEP_FAIL","2:"+e6.getClass().getSimpleName()); }
         } else if (CleanOffState.isDirty(ctx)) {
             // Đối soát tắt=sạch: mở app/boot/cài đè mà AI đang tắt nhưng
             // còn dev/ADB/Trợ năng/helper bẩn thì tự dọn, không chờ bật/tắt.
@@ -176,9 +176,9 @@ public final class LocalAgent {
             startIdleChecker(ctx);
             ScreenWake.acquire(ctx);
             LocalModel.warmupAsync(ctx);
-            VoiceEngine.start(ctx);
+            try { VoiceEngine.start(ctx); } catch (Throwable e7) { AppState.audit(ctx,"START_STEP_FAIL","3:"+e7.getClass().getSimpleName()); }
             if (!BankMode.isActive(ctx)) FloatingButton.start(ctx);
-            ShutdownReceipt.startHeartbeat(ctx);
+            try { ShutdownReceipt.startHeartbeat(ctx); } catch (Throwable e9) { AppState.audit(ctx,"START_STEP_FAIL","5:"+e9.getClass().getSimpleName()); }
         } else {
             // Ngủ hẳn: bỏ mọi watcher/phản xạ đang chờ, tắt idle tự động.
             watches.clear();
