@@ -301,15 +301,21 @@ for page, key, visible_key in (
 
 # Thẻ xác nhận pending: chỉ 2 nút lựa chọn, không Hủy yêu cầu thừa,
 # font lớn vẫn rõ (dump + screenshot artifact).
+b = floating(st).get("journalTabBounds") or []
+tap((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
+st = wait_for("09b-journal", lambda s: floating(s).get("panelPage") == "journal", 20)
 req("POST", "/local/confirm-card", {
     "id": "emu-card-1", "titleVi": "Gửi Messenger cho cục dàng bé bỏng?",
     "detailVi": "Nội dung: anh về tới rồi nha. Chưa gửi khi chưa xác nhận.",
     "choices": ["Xác nhận gửi", "Hủy"]})
 st = wait_for("09b-card-pending",
-              lambda s: floating(s).get("confirmCardPending") == "emu-card-1", 30)
+              lambda s: floating(s).get("confirmCardPending") == "emu-card-1"
+              and floating(s).get("actionRowVisible") is True
+              and floating(s).get("confirmButtonVisible") is True
+              and floating(s).get("cancelButtonVisible") is True
+              and (floating(s).get("confirmButtonBounds") or [-1])[0] >= 0
+              and (floating(s).get("cancelButtonBounds") or [-1])[0] >= 0, 30)
 shot("09b-card-pending")
-xml = open(f"{OUT}/09b-card-pending.xml", encoding="utf-8", errors="ignore").read()
-print(f"card dump has choices: {'Xác nhận gửi' in xml}")
 assert st.get("confirmCards", {}).get("pending", {}).get("id") == "emu-card-1"
 # P0 regression tắt -> bật -> tắt: process sống, không crash lặp,
 # checklist vẫn hiện, nút đổi đúng trạng thái thật.
