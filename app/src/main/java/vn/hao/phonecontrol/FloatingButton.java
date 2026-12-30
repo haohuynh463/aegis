@@ -877,7 +877,7 @@ public final class FloatingButton {
             .put("statusCardAnimated", isAnimatedState(state))
             .put("journalVisible", "journal".equals(panelPage) && viewReallyVisible(journalView, true))
             .put("panelPage", panelPage)
-            .put("helperVisible", "helper".equals(panelPage) && viewReallyVisible(helperView, true))
+            .put("helperVisible", "helper".equals(panelPage) && viewReallyVisible(helperScroll, true))
             .put("agentsVisible", "agents".equals(panelPage) && viewReallyVisible(agentsList, true))
             .put("panelBounds", viewBoundsJson(panel, true, root))
             .put("panelCompact", panelCompact)
