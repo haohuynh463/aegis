@@ -580,7 +580,8 @@ public final class FloatingButton {
             }
             if (!root.isAttachedToWindow()) {
                 // Root cũ không còn gắn cửa sổ: bỏ tham chiếu và gắn lại sạch.
-                root = null; circle = null; panel = null; params = null; bubbleRoot = null; bubbleParams = null; 
+                if (attachCounted) { detachCount++; attachCounted = false; }
+                root = null; circle = null; panel = null; params = null; bubbleRoot = null; bubbleParams = null;
                 attach(appContext);
                 return;
             }

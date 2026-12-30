@@ -270,7 +270,9 @@ public final class BootstrapManager {
             if (!"ready".equals(comp.state) && !"suspended_bank".equals(comp.state)) {
                 coreReady = false;
             }
-            if ("starting".equals(comp.state) || "off".equals(comp.state)) {
+            // off/degraded/blocked là terminal: LLM chưa nạp (off)
+            // không giữ phase starting vô hạn (churn poll 500ms).
+            if ("starting".equals(comp.state)) {
                 allCoreTerminal = false;
             }
         }
