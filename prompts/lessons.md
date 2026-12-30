@@ -298,3 +298,4 @@ Lead + Code2 (Android/icon/panel; helper/AI/playbook), UI2 (màn hình chính/b�
 - Icon trùng root cause: ensureVisible detach+attach khi a11y owner/type đổi, removeView không hết sinh icon mới. Canonical: root attached thì giữ nguyên (single_icon_keep_attached_root), orphan ẩn hẳn trước attach.
 - Bubble nguyên tử: title/detail/agent/%/giây cùng một event; smallOp không trộn meta pha hệ thống, không "Xong thao tác nhỏ", stale 15s tự xóa.
 - Thẻ pending: actionRow visibility phải gồm card pending; expand khôi phục thẻ sau cài đè; chỉ nút lựa chọn của thẻ, không Hủy yêu cầu thừa.
+- Roster canonical 30/12/2026: Lead + Code-Main (Android/panel/icon), Code-Sup (helper/relay/CleanOff), UI-Emulator (layout máy ảo), UI-Device (UI máy thật), Debug-Emulator (logic/emulator), Debug-Device (máy thật). Alias cũ Code-Android/Code-Helper/UI-Panel/UI-Icon/Debug-Logic tự migration trong canonicalAgentName, registry không mất dữ kiện.
