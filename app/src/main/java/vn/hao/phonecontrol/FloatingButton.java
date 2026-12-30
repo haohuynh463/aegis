@@ -3041,6 +3041,11 @@ public final class FloatingButton {
         int naturalH = detailBubble.getMeasuredHeight();
         int bubbleH = naturalH > 0
                 ? Math.min(maxBubbleH, naturalH) : dp(base, 72);
+        // Width phải đặt tường minh: WRAP_CONTENT từng đo ra 0
+        // ở pha done (rootWH=0x132, bubble VISIBLE/alpha 1 nhưng
+        // globalVisible=false, emulator 30/12/2026) dù bubbleScroll
+        // đã exact-width. Đặt đúng bubbleW đã tính cho dock.
+        bubbleParams.width = bubbleW;
         bubbleParams.height = bubbleH;
         bubbleParams.y = Math.max(dp(base, 4), Math.min(
                 params.y + dp(base, 32) - bubbleH / 2,

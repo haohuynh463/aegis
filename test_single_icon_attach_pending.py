@@ -79,5 +79,7 @@ check("reattach khôi phục bubble đang hiện",
 emu = (ROOT / "scripts/emulator-ui.sh").read_text(encoding="utf-8")
 check("emulator poll 0,25s trong cửa sổ done 4,5s",
       "time.sleep(0.25)" in emu and "wait {name}" in emu)
+check("bubble window width tường minh không WRAP đo 0 ở done",
+      "bubbleParams.width = bubbleW" in FB)
 print(f"{sum(results)}/{len(results)} đạt")
 sys.exit(0 if all(results) else 1)
