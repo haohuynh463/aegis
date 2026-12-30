@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Chạy test Aegis qua đường progress canonical: tự phát agent=Debug-Logic
+# bước/% trước-sau + heartbeat, lỗi progress không chặn test, exit
+# code là của test thật. AEGIS_PROGRESS=0 khi cấm chạm máy trong đợt.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
+# Bước 1/2: test bubble/progress/bounds/wrapper; bước 2/2: regression
+# shutdown receipt + logic cũ. Xong test chưa phải xong toàn luồng:
+# processing 2/2, không done giữa luồng.
+python3 "$ROOT/aegis_progress.py" run --agent Debug-Logic \
+  --title "Debug: test bubble/progress/bounds" \
+  --detail "Chạy test_progress_bubble.py + fault vòng 2+3 + AegisLogic JVM" \
+  --done-detail "Chưa xong bước test nào" \
+  --next-detail "Regression test_shutdown_receipt.py" \
+  --step 1 --total 2 --completed 0 --completed-after 1 \
+  --success-title "Debug: test bubble/progress đạt, chạy regression" \
+  --failure-title "Debug: test bubble/progress bị kẹt" \
+  -- bash -c 'python3 test_progress_bubble.py && python3 test_fault_round2.py && python3 test_fault_round3.py && mkdir -p /tmp/aegis-logic-test && "${JAVA_HOME:-$HOME/workspace/tools/android/jdk17}/bin/javac" -encoding UTF-8 -d /tmp/aegis-logic-test app/src/main/java/vn/hao/phonecontrol/AegisLogic.java app/src/main/java/vn/hao/phonecontrol/AgentRegistry.java tests/AegisLogicTest.java tests/AgentRegistryTest.java tests/AgentRegistryLegacyPersistTest.java && "${JAVA_HOME:-$HOME/workspace/tools/android/jdk17}/bin/java" -cp /tmp/aegis-logic-test vn.hao.phonecontrol.AegisLogicTest && "${JAVA_HOME:-$HOME/workspace/tools/android/jdk17}/bin/java" -cp /tmp/aegis-logic-test vn.hao.phonecontrol.AgentRegistryTest && "${JAVA_HOME:-$HOME/workspace/tools/android/jdk17}/bin/java" -cp /tmp/aegis-logic-test vn.hao.phonecontrol.AgentRegistryLegacyPersistTest' || exit $?
+python3 "$ROOT/aegis_progress.py" run --agent Debug-Logic \
+  --title "Debug: regression logic cũ" \
+  --detail "Chạy test_shutdown_receipt.py regression" \
+  --done-detail "Test bubble/progress đạt" \
+  --next-detail "Báo kết quả, chờ UI/Debug/máy thật" \
+  --step 2 --total 2 --completed 1 --completed-after 2 \
+  --success-title "Debug: test đạt, chờ bước tiếp theo" \
+  --failure-title "Debug: regression bị kẹt" \
+  -- python3 test_shutdown_receipt.py

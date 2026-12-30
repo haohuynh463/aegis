@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Build APK debug bằng pipeline thủ công: aapt2 -> javac -> d8 -> zipalign -> apksigner.
+# Dùng JDK 17 + Android SDK đã có trong ~/workspace/tools/android (không cần Gradle).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+TOOLS="${ANDROID_TOOLS:-$HOME/workspace/tools/android}"
+if [ -z "${JAVA_HOME:-}" ] && [ -d "$TOOLS/jdk17" ]; then export JAVA_HOME="$TOOLS/jdk17"; fi
+export PATH="${JAVA_HOME:+$JAVA_HOME/bin:}$PATH"
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$TOOLS/sdk}}"
+BT="$SDK/build-tools/34.0.0"
+ANDROID_JAR="$SDK/platforms/android-34/android.jar"
+SRC="$ROOT/app/src/main"
+OUT="$ROOT/dist"
+WORK="$ROOT/build-work"
+APK="$OUT/phone-control-debug.apk"
+
+# Progress canonical (aegis_progress.py): mỗi bước build tự phát
+# agent=Code-Android + bước/% kiểm chứng lên icon/bubble, không nhớ gửi tay.
+# Lỗi progress chỉ log, không chặn build. AEGIS_PROGRESS=0 tắt phát
+# khi Hào/Lead cấm chạm máy trong đợt (vd chờ UI->Debug đạt).
+BUILD_STEP=0
+progress() { # step completed title
+  BUILD_STEP="$1"
+  [ "${AEGIS_PROGRESS:-1}" = "0" ] && return 0
+  python3 "$ROOT/aegis_progress.py" emit --agent Code-Android --state processing \
+    --title "$3" --detail "Build APK 0.9.114 (versionCode 138): $3" \
+    --done-detail "Đã xong $2/6 bước build" \
+    --next-detail "Bước build tiếp theo hoặc UI/Debug kiểm" \
+    --step "$1" --total 6 --completed "$2" \
+    --sub-current "$2" --sub-total 6 >/dev/null \
+    || echo "[build] progress FAIL step $1 (không chặn build)" >&2
+}
+progress_fail() {
+  code=$?
+  [ "${AEGIS_PROGRESS:-1}" = "0" ] && exit "$code"
+  python3 "$ROOT/aegis_progress.py" emit --agent Code-Android --state stuck \
+    --title "Build APK bị kẹt" --detail "Bước $BUILD_STEP/6 thoát mã $code" \
+    --next-detail "Đọc log build, sửa lỗi rồi build lại" \
+    --step "$BUILD_STEP" --total 6 \
+    --completed "$((BUILD_STEP > 0 ? BUILD_STEP - 1 : 0))" \
+    --error "build.sh bước $BUILD_STEP thoát mã $code" >/dev/null \
+    || echo "[build] progress FAIL stuck (không chặn)" >&2
+  exit "$code"
+}
+trap progress_fail ERR
+
+rm -rf "$WORK"
+mkdir -p "$WORK/res-compiled" "$WORK/gen" "$WORK/classes" "$WORK/dex" "$OUT"
+
+progress 1 0 "Build: biên dịch tài nguyên"
+echo "[1/6] aapt2 compile resources"
+"$BT/aapt2" compile --dir "$SRC/res" -o "$WORK/res-compiled/res.zip"
+
+progress 2 1 "Build: liên kết manifest/tài nguyên"
+echo "[2/6] aapt2 link (manifest + resources -> APK khung + R.java)"
+"$BT/aapt2" link \
+  -I "$ANDROID_JAR" \
+  --manifest "$SRC/AndroidManifest.xml" \
+  --java "$WORK/gen" \
+  --min-sdk-version 30 \
+  --target-sdk-version 34 \
+  --version-code 138 \
+  --version-name "0.9.114" \
+  -o "$WORK/unsigned.apk" \
+  "$WORK/res-compiled/res.zip"
+
+progress 3 2 "Build: biên dịch Java"
+echo "[3/6] aidl + javac (Shizuku API 13.1.5, Maven Central, MIT)"
+mkdir -p "$WORK/aidl-gen" "$WORK/libs"
+ls "$ROOT"/libs/shizuku/*-13.1.5.aar >/dev/null 2>&1 || bash "$ROOT/scripts/fetch-shizuku.sh"
+for aar in "$ROOT"/libs/shizuku/*-13.1.5.aar; do
+  name="$(basename "$aar" .aar)"
+  mkdir -p "$WORK/libs/$name"
+  unzip -oq "$aar" classes.jar -d "$WORK/libs/$name"
+done
+SHIZUKU_JARS="$(find "$WORK/libs" -name classes.jar | sort | paste -sd: -)"
+"$BT/aidl" -I"$SRC/aidl" -o"$WORK/aidl-gen" "$SRC/aidl/vn/hao/phonecontrol/IShellService.aidl"
+find "$SRC/java" "$WORK/gen" "$WORK/aidl-gen" -name '*.java' > "$WORK/sources.txt"
+# sherpa-onnx Java API (nếu đã chuẩn bị)
+if [ -d "$ROOT/local-ai/components/java-api" ]; then
+  find "$ROOT/local-ai/components/java-api" -name '*.java' >> "$WORK/sources.txt"
+fi
+"$JAVA_HOME/bin/javac" --release 11 -encoding UTF-8 \
+  -classpath "$ANDROID_JAR:$SHIZUKU_JARS" \
+  -d "$WORK/classes" \
+  @"$WORK/sources.txt"
+
+progress 4 3 "Build: tạo classes.dex"
+echo "[4/6] d8 -> classes.dex"
+# shellcheck disable=SC2046
+"$BT/d8" --min-api 30 --lib "$ANDROID_JAR" --output "$WORK/dex" \
+  $(find "$WORK/classes" -name '*.class') $(find "$WORK/libs" -name classes.jar | sort)
+
+progress 5 4 "Build: đóng gói + zipalign"
+echo "[5/6] đóng gói + zipalign"
+cp "$WORK/unsigned.apk" "$WORK/packaged.apk"
+(cd "$WORK/dex" && zip -q "$WORK/packaged.apk" classes.dex)
+# Thư viện native arm64: llama + sherpa-onnx, đóng gói lib/arm64-v8a/
+if [ -d "$SRC/jniLibs/arm64-v8a" ]; then
+  mkdir -p "$WORK/native/lib/arm64-v8a"
+  cp "$SRC"/jniLibs/arm64-v8a/*.so "$WORK/native/lib/arm64-v8a/" 2>/dev/null || true
+  (cd "$WORK/native" && zip -q -r "$WORK/packaged.apk" lib)
+  ls -lh "$WORK/native/lib/arm64-v8a/"
+fi
+"$BT/zipalign" -f -p 4 "$WORK/packaged.apk" "$WORK/aligned.apk"
+
+progress 6 5 "Build: ký + kiểm chứng APK"
+echo "[6/6] ký debug + verify"
+KEYSTORE="$ROOT/debug.keystore"
+if [ ! -f "$KEYSTORE" ]; then
+  "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$KEYSTORE" \
+    -storepass android -keypass android -alias androiddebugkey \
+    -keyalg RSA -keysize 2048 -validity 10000 \
+    -dname "CN=Phone Control Debug,O=Hao,C=VN" >/dev/null
+fi
+"$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
+  --out "$APK" "$WORK/aligned.apk"
+"$BT/apksigner" verify --verbose "$APK"
+
+trap - ERR
+# Xong build chưa phải xong toàn luồng: processing 6/6, không done
+# giữa luồng (UI/Debug/cài còn phía sau tự phát bước của mình).
+progress 6 6 "Build xong APK, chờ UI/Debug"
+echo
+echo "APK: $APK"
+ls -l "$APK"
+sha256sum "$APK"

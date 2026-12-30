@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aegis</string>
+    <string name="accessibility_description">Cho phép Aegis nhìn cấu trúc màn hình và thao tác chạm/vuốt/gõ trên điện thoại của bạn khi bạn bật AI. Tắt AI là ngắt phiên điều khiển và kết nối. Thanh toán, gửi tin, xóa dữ liệu, mật khẩu và OTP vẫn cần bạn xác nhận.</string>
+</resources>

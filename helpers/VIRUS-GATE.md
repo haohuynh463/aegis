@@ -1,0 +1,5 @@
+# Helper virus gate 2026-12-29
+Source: F-Droid official repo only.
+- Hail 1.11.0 (35) com.aistra.hail SHA256 abc30e1443075a86c54adbd0df8602d760384928306b3baa5fe4ecd0750456fc signer e3e3c4927798fa34b06cce56823f34b542c9106f4ab77dee22cc469ef995c0c6 GPL-3.0-or-later reproducible F-Droid. Permissions match freeze purpose (QUERY_ALL_PACKAGES, FORCE_STOP, CHANGE_COMPONENT, MANAGE_APP_OPS, usage, Shizuku API). No INTERNET permission observed in aapt list head.
+- Termux 0.118.3 (1002) com.termux SHA256 e6265a57eb5ca363808488e3b01955958bed93bc0c8a0d281849b363b11027ec signer 228fb2cfe90831c1499ec3ccaf61e96e8e1ce70766b9474672ce427334d41c42 F-Droid build. Permissions include INTERNET/storage/wake/foreground/system alert/read logs/dump/write secure settings/install packages/usage - expected terminal, not granted by default except normal. Same-source F-Droid only; do not mix GitHub-signed plugins.
+- VirusTotal hash web search: no VT verdict page indexed for either hash; hashes match F-Droid-index-derived records. Play Protect must be re-enabled by Hao (remind).
