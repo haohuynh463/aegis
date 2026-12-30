@@ -30,11 +30,7 @@ adb_t shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow || true
 adb_t shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
 adb_t shell pm grant "$PKG" android.permission.WRITE_SECURE_SETTINGS || true
 adb_t shell pm grant "$PKG" android.permission.RECORD_AUDIO || true
-# Trợ năng thật: đăng ký đúng service của Aegis rồi bật.
-adb_t shell settings put secure enabled_accessibility_services \
-  "$PKG/$PKG.ControlAccessibilityService"
-adb_t shell settings put secure accessibility_enabled 1
-adb_t shell am start -W -n "$PKG/.MainActivity" | tee "$OUT/am-start.log" || true
+adb_t shell am start -n "$PKG/.MainActivity" | tee "$OUT/am-start.log" || true
 sleep 3
 adb_t shell pidof "$PKG" || fail "process không sống sau mở MainActivity (xem logcat artifact)"
 for i in 1 2 3 4 5; do
@@ -50,6 +46,11 @@ for i in 1 2 3 4 5; do
   sleep 2
 done
 [ -s "$OUT/01-main.xml" ] || { cat "$OUT/dump.log" || true; fail "uiautomator dump thất bại"; }
+# Trợ năng thật sau khi menu chính đã dump được.
+adb_t shell settings put secure enabled_accessibility_services \
+  "$PKG/$PKG.ControlAccessibilityService" || true
+adb_t shell settings put secure accessibility_enabled 1 || true
+sleep 2
 
 # Chạm thật nút Bật AI theo bounds trong dump (không POST thay).
 python3 - "$OUT/01-main.xml" <<'PY' > "$OUT/tap-power.txt"
