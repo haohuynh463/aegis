@@ -267,7 +267,7 @@ public class MainActivity extends Activity {
         try {
             if (on) BootstrapManager.start(this, "power_button");
             else BootstrapManager.stop(this, "power_button");
-        } catch (Exception e) { toast("Lỗi khởi động: " + e.getClass().getSimpleName()); }
+        } catch (Throwable e) { toast("Lỗi bật/tắt: " + e.getClass().getSimpleName()); }
         showPowerProgress(on);
         refreshDelayed(); startPolling();
     }
@@ -285,7 +285,11 @@ public class MainActivity extends Activity {
         bg.setStroke(Math.max(1, dp(1)), Color.argb(110, 56, 189, 248));
         powerPanel.setBackground(bg);
         powerPanel.setPadding(dp(16), dp(12), dp(16), dp(8));
-        powerPanel.setVisibility(View.GONE);
+        // Checklist 14 dòng là một phần menu chính: LUÔN hiện trạng
+        // thái thật (không chỉ khi bật/tắt), mặc định mở gọn; Hào
+        // thu tay bằng tiêu đề, panel/tóm tắt vẫn ở menu chính.
+        powerPanel.setVisibility(View.VISIBLE);
+        powerExpanded = true;
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -429,6 +433,9 @@ public class MainActivity extends Activity {
     }
 
     private void schedulePowerCompact() {
+        // 0.9.115: checklist luôn hiện ở menu chính, không tự thu
+        // sau khi xong; chỉ Hào thu tay bằng tiêu đề.
+        if (true) return;
         final long generation = ++powerCompactGeneration;
         final boolean forHelper = powerHelperContext;
         final long forHelperStarted = powerHelperStartedAtMs;
@@ -495,7 +502,8 @@ public class MainActivity extends Activity {
      *  terminal sạch mà còn mở thì hẹn gọn lại; terminal có dòng cần
      *  xem giữ mở. Không schedule thu khi chưa terminal. */
     private void resumePowerPanel() {
-        if (powerPanel == null || powerPanel.getVisibility() != View.VISIBLE) return;
+        if (powerPanel == null) return;
+        powerPanel.setVisibility(View.VISIBLE);
         // Refresh tiến trình thật trước khi quyết định poll/thu gọn,
         // không dùng trạng thái cũ từ trước khi rời app.
         boolean terminal = refreshPowerProgress();
@@ -514,6 +522,7 @@ public class MainActivity extends Activity {
 
     private boolean refreshPowerProgress() {
         try {
+            BootstrapManager.reconcileChecklist(this);
             org.json.JSONObject b = BootstrapManager.status(this);
             powerReadErrors = 0;
             String direction = b.optString("transitionDirection", "");
@@ -652,6 +661,9 @@ public class MainActivity extends Activity {
                     : (problem ? (powerTurningOn ? "Bật xong, có dòng cần xem" : "Tắt xong, có dòng cần xem")
                             : (powerTurningOn ? "Đã bật Aegis"
                                     : receiptClean ? "Đã tắt sạch" : "Đã tắt Aegis")));
+            if (!active && !anyInProgress && !powerHelperContext
+                    && started == 0)
+                powerTitle.setText("Helper / tác vụ (14 dòng)");
             powerTitle.setTextColor(!active && problem
                     ? Color.rgb(251, 191, 36) : TEXT);
             boolean stuck = active && started > 0
@@ -828,6 +840,8 @@ public class MainActivity extends Activity {
         boolean problemRow = "blocked".equals(state) || "error".equals(state)
                 || "degraded".equals(state);
         LinearLayout row = new LinearLayout(this);
+        row.setContentDescription("checklist-" + c.optString("id", "")
+                + "-" + state);
         row.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable rowBg = new GradientDrawable();
         rowBg.setColor(CARD);
@@ -835,7 +849,7 @@ public class MainActivity extends Activity {
         rowBg.setStroke(Math.max(1, dp(problemRow ? 2 : 1)),
                 problemRow ? color : Color.argb(70, 148, 197, 255));
         row.setBackground(rowBg);
-        row.setPadding(dp(12), dp(8), dp(12), dp(8));
+        row.setPadding(dp(10), dp(6), dp(10), dp(6));
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -859,7 +873,7 @@ public class MainActivity extends Activity {
         }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
+        lp.bottomMargin = dp(6);
         row.setLayoutParams(lp);
         return row;
     }
@@ -894,6 +908,14 @@ public class MainActivity extends Activity {
     }
 
     private void refresh() {
+        // Checklist luôn hiện: mỗi refresh menu chính đọc lại 14 dòng
+        // thật; còn dòng đang chạy thì poll 300ms tới terminal.
+        if (powerPanel != null) {
+            powerPanel.setVisibility(View.VISIBLE);
+            try {
+                if (!refreshPowerProgress()) startPowerPolling();
+            } catch (Throwable ignored) {}
+        }
         // Bật/tắt khởi phát từ nơi khác (icon nổi/Lead) mà đang chạy:
         // khung inline tự hiện đúng một lần cho lượt đó, không mở lại
         // sau khi Hào đã thu gọn/tóm tắt của cùng lượt.
