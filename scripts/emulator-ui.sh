@@ -59,6 +59,29 @@ for i in 1 2 3 4 5; do
   sleep 2
 done
 [ -s "$OUT/01-main.xml" ] || { cat "$OUT/dump.log" || true; fail "uiautomator dump thất bại"; }
+# Pixel Launcher ANR trên emulator lạnh che MainActivity: bấm Wait,
+# mở lại Aegis, dump lại (tối đa 3 vòng).
+for anr in 1 2 3; do
+  grep -q "isn't responding" "$OUT/01-main.xml" || break
+  echo "ANR dialog vòng $anr, bấm Wait rồi mở lại Aegis"
+  python3 - "$OUT/01-main.xml" <<'PYEOF' > "$OUT/tap-anr.txt" || true
+import re, sys
+xml = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r'text="Wait"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+if m:
+    x1, y1, x2, y2 = map(int, m.groups())
+    print((x1 + x2) // 2, (y1 + y2) // 2)
+PYEOF
+  if [ -s "$OUT/tap-anr.txt" ]; then
+    read -r AX AY < "$OUT/tap-anr.txt"
+    adb_t shell input tap "$AX" "$AY" || true
+  fi
+  sleep 3
+  adb_t shell am start -n "$PKG/.MainActivity" >>"$OUT/am-start.log" 2>&1 || true
+  sleep 3
+  adb_t shell uiautomator dump /sdcard/window_dump.xml >"$OUT/dump.log" 2>&1 || true
+  adb_t pull /sdcard/window_dump.xml "$OUT/01-main.xml" >>"$OUT/dump.log" 2>&1 || true
+done
 # Trợ năng thật sau khi menu chính đã dump được.
 adb_t shell settings put secure enabled_accessibility_services \
   "$PKG/$PKG.ControlAccessibilityService" || true
