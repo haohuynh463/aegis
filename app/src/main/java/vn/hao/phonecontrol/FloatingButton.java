@@ -803,6 +803,7 @@ public final class FloatingButton {
                     : ConfirmCardQueue.pending(appContext).optString("id"))
             .put("relayConnected", AppState.relayConnected)
             .put("relayStaleSec", AppState.relayStaleSec())
+            .put("network", NetworkState.json())
             .put("progressPendingSync", AppState.progressPendingSync)
             .put("heartbeatAgeMs", now - lastProgressMs)
             .put("timeoutMs", stateTimeoutMs)
@@ -2792,7 +2793,8 @@ public final class FloatingButton {
         // sự kiện local vẫn hiện bình thường (không đơ giả).
         if (LocalAgent.enabled && AppState.sessionActive
                 && !AppState.relayConnected)
-            metaLine += " · mất relay " + AppState.relayStaleSec()
+            metaLine += " · " + NetworkState.labelVi()
+                    + " · mất relay " + AppState.relayStaleSec()
                     + " s, chờ đồng bộ";
         if (showSmall && !smallOpError.isEmpty()
                 && !metaLine.contains(smallOpError))
