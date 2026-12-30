@@ -1325,6 +1325,146 @@ public final class AegisLogicTest {
                         "mở tùy chọn nhà phát triển cho tôi")
                 && AegisLogic.devOptionsOpenRequest(
                         "please open developer options"));
+        // NEG-06 ALLOWLIST imperative (Lead chốt đóng lớp parser):
+        // chỉ dạng lệnh rõ khớp toàn bộ mới chạy, còn lại không chạm.
+        // Positive: mọi tiền tố cho phép x động từ x đích x hậu tố.
+        for (String pre : new String[]{"", "please ", "can you ",
+                "could you ", "would you ", "would you please ",
+                "cho t\u00f4i ", "cho m\u00ecnh "}) {
+            check("NEG-06 pos prefix adb: [" + pre + "]",
+                    "on".equals(AegisLogic.adbWifiMode(
+                        pre + "enable wireless debugging"))
+                    && "off".equals(AegisLogic.adbWifiMode(
+                        pre + "disable wireless debugging"))
+                    && "toggle".equals(AegisLogic.adbWifiMode(
+                        pre + "toggle wireless debugging"))
+                    && "on".equals(AegisLogic.adbWifiMode(
+                        pre + "b\u1eadt g\u1ee1 l\u1ed7i wifi")));
+            check("NEG-06 pos prefix dev: [" + pre + "]",
+                    AegisLogic.devOptionsOpenRequest(
+                        pre + "open developer options")
+                    && AegisLogic.devOptionsOpenRequest(
+                        pre + "m\u1edf t\u00f9y ch\u1ecdn"
+                        + " nh\u00e0 ph\u00e1t tri\u1ec3n"));
+        }
+        for (String suf : new String[]{"", " cho t\u00f4i",
+                " cho m\u00ecnh", " please", " right away", " ngay",
+                " ngay cho t\u00f4i", " please right away"}) {
+            check("NEG-06 pos suffix adb: [" + suf + "]",
+                    "on".equals(AegisLogic.adbWifiMode(
+                        "enable wireless debugging" + suf))
+                    && "off".equals(AegisLogic.adbWifiMode(
+                        "t\u1eaft g\u1ee1 l\u1ed7i kh\u00f4ng"
+                        + " d\u00e2y" + suf)));
+            check("NEG-06 pos suffix dev: [" + suf + "]",
+                    AegisLogic.devOptionsOpenRequest(
+                        "open developer options" + suf));
+        }
+        check("NEG-06 pos v\u00e0o + mid cho t\u00f4i + adb wifi",
+                AegisLogic.devOptionsOpenRequest(
+                    "v\u00e0o t\u00f9y ch\u1ecdn nh\u00e0"
+                    + " ph\u00e1t tri\u1ec3n")
+                && "on".equals(AegisLogic.adbWifiMode(
+                    "b\u1eadt cho t\u00f4i g\u1ee1 l\u1ed7i wifi"))
+                && "toggle".equals(AegisLogic.adbWifiMode(
+                    "\u0111\u1ed5i adb wifi"))
+                && AegisLogic.devOptionsOpenRequest(
+                    "m\u1edf cho t\u00f4i t\u00f9y ch\u1ecdn"
+                    + " nh\u00e0 ph\u00e1t tri\u1ec3n"));
+        // Negative NEG-06: toàn bộ lớp lỗ Gate C (81 probe) + lớp
+        // mới ngoài allowlist, cả hai đích, phải không chạm.
+        String[][] neg06Pairs = {
+            {"enable wireless debugging", "open developer options"},
+        };
+        String[] neg06Templates = {
+            // modal + 2 trạng từ / going to / have to / gotta
+            "i really truly will %s", "we really truly might %s",
+            "i really truly must %s", "we really truly ought %s",
+            "i really truly need %s", "we really truly dare %s",
+            "i am going to %s", "we are going to %s",
+            "i have to %s", "we have to %s", "i've got to %s",
+            "we gotta %s", "you have to %s", "you must %s",
+            "you should %s", "you will %s", "you can %s",
+            // wh-derived + aux have/has/had/is-are there
+            "whenever we %s", "wherever i %s", "whoever %s",
+            "whatever we %s", "whichever %s", "whose %s",
+            "whom %s", "have i to %s", "has it to %s",
+            "had we to %s", "have you %s", "is there %s",
+            "are there %s", "has anyone %s",
+            // giả định once/after/before you, unless, provided...
+            "once you %s", "after you %s", "before you %s",
+            "unless we %s", "provided we %s", "presuming we %s",
+            "hypothetically %s", "in the event we %s",
+            "as long as we %s", "supposing you %s",
+            "in case you %s", "when you %s", "if you %s",
+            // hướng dẫn procedure/process/explain/describe/show me
+            "procedure to %s", "process to %s", "explain %s",
+            "describe how to %s", "demonstrate %s",
+            "walk me through %s", "show me %s",
+            "show me how to %s", "tutorial %s", "guide %s",
+            // muốn/nhờ gián tiếp, thêm chữ bất kỳ, dấu hỏi
+            "i want you to %s", "i need you to %s",
+            "would you mind %s", "could you possibly %s",
+            "can you please please %s", "please please %s",
+            "kindly %s", "just %s", "now %s", "%s now",
+            "%s tomorrow", "%s for me", "%s?", "can you %s?",
+            "please %s?",
+            "turn on wireless debugging",
+            "enable the wireless debugging",
+            "open the developer options",
+        };
+        for (String t : neg06Templates) {
+            String adb = String.format(t, neg06Pairs[0][0]);
+            String dev = String.format(t, neg06Pairs[0][1]);
+            // Template không có %s (turn on/enable the/open the)
+            // chỉ kiểm đúng đích của nó.
+            if (t.contains("%s")) {
+                check("NEG-06 không chạm adb: " + adb,
+                        AegisLogic.adbWifiMode(adb).isEmpty());
+                check("NEG-06 không chạm dev: " + dev,
+                        !AegisLogic.devOptionsOpenRequest(dev));
+            } else if (t.contains("developer")) {
+                check("NEG-06 không chạm dev: " + t,
+                        !AegisLogic.devOptionsOpenRequest(t));
+            } else {
+                check("NEG-06 không chạm adb: " + t,
+                        AegisLogic.adbWifiMode(t).isEmpty());
+            }
+        }
+        check("NEG-06 hai lệnh ghép không chạm",
+                AegisLogic.adbWifiMode("enable wireless debugging"
+                    + " and open developer options").isEmpty()
+                && !AegisLogic.devOptionsOpenRequest(
+                    "open developer options and enable"
+                    + " wireless debugging"));
+        String[] neg06Vi = {
+            "d\u1ea1y anh b\u1eadt g\u1ee1 l\u1ed7i wifi",
+            "d\u1ea1y ch\u1ecb m\u1edf t\u00f9y ch\u1ecdn"
+                + " nh\u00e0 ph\u00e1t tri\u1ec3n",
+            "d\u1ea1y b\u1ea1n b\u1eadt g\u1ee1 l\u1ed7i wifi",
+            "bao gi\u1edd b\u1eadt g\u1ee1 l\u1ed7i wifi",
+            "l\u00fac n\u00e0o m\u1edf t\u00f9y ch\u1ecdn"
+                + " nh\u00e0 ph\u00e1t tri\u1ec3n",
+            "gi\u1ea3 d\u1ee5 b\u1eadt g\u1ee1 l\u1ed7i wifi",
+            "v\u00ed d\u1ee5 m\u1edf t\u00f9y ch\u1ecdn"
+                + " nh\u00e0 ph\u00e1t tri\u1ec3n",
+            "ch\u1ec9 t\u00f4i b\u1eadt g\u1ee1 l\u1ed7i wifi",
+            "ng\u01b0\u1eddi n\u00e0o b\u1eadt g\u1ee1"
+                + " l\u1ed7i wifi",
+            "h\u00e3y b\u1eadt g\u1ee1 l\u1ed7i wifi",
+            "gi\u00fap t\u00f4i b\u1eadt g\u1ee1 l\u1ed7i wifi",
+            "b\u1eadt gi\u00fap t\u00f4i g\u1ee1 l\u1ed7i wifi",
+            "b\u1eadt g\u1ee1 l\u1ed7i wifi \u0111i",
+            "\u0111\u1ee3i g\u1ee1 l\u1ed7i wifi",
+            "b\u1eadt g\u1ee1 l\u1ed7i wifi ng\u00e0y mai",
+            "m\u1edf t\u00f9y ch\u1ecdn nh\u00e0 ph\u00e1t"
+                + " tri\u1ec3n \u0111i",
+        };
+        for (String q : neg06Vi)
+            check("NEG-06 Vi không chạm: " + q,
+                    q.contains("ph\u00e1t tri\u1ec3n")
+                        ? !AegisLogic.devOptionsOpenRequest(q)
+                        : AegisLogic.adbWifiMode(q).isEmpty());
         // Gate C BUG-09118-02: switch chỉ cùng hàng/bounds nhãn.
         check("switch cùng hàng nhãn",
                 AegisLogic.switchSameRowAsLabel(100, 220, 130, 190));

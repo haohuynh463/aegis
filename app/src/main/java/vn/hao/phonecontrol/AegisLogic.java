@@ -963,192 +963,67 @@ final class AegisLogic {
         return n.replaceAll("[^a-z0-9]+", " ").trim()
                 .replaceAll("\\s+", " ").replace("wi fi", "wifi");
     }
-    /** Câu hỏi/kiểm tra/phủ định chung: có là không chạm máy.
-     *  Gate C P1: "Chớ/Tránh bật", don't/do not/never/should I,
-     *  dấu hỏi fullwidth ？ đều phủ định/câu hỏi. "cho" fold từ
-     *  "chớ" chỉ phủ định khi đứng trước động từ và không phải
-     *  "cho tôi/mình/phép": "bật ... cho tôi" vẫn là lệnh thật.
-     *  BUG-GATEC-NEG-02: no/nope và shall I/can I/may I/is it ok
-     *  cũng không chạm; "can you enable ..." là lệnh nhờ việc,
-     *  vẫn chạy (chỉ chặn can/may/shall + I, không chặn can you).
-     *  BUG-GATEC-NEG-03: shall we/can we/could I/may we/how do I/
-     *  is it alright/what if/avoid + enable/open cũng không chạm;
-     *  can/could you vẫn là lệnh nhờ việc, vẫn chạy.
-     *  BUG-GATEC-NEG-04 (theo LỚP, không vá từng case): mọi modal
-     *  can/could/shall/may/would/should + i/we (cả i/we + modal:
-     *  đề xuất/tuyên bố, không phải lệnh rõ), how..., is it...,
-     *  if/what happens if/do we need... đều là hỏi/giả định;
-     *  Việt cách/nên/nếu/hướng dẫn + động từ là hỏi cách/ý/giả
-     *  định/hướng dẫn, không chạm. Chỉ can/could you + động từ
-     *  và lệnh rõ (enable/bật/mở... cho tôi) mới chạy.
-     *  BUG-GATEC-NEG-05 (theo LỚP trọn): modal còn lại
-     *  will/might/must/ought/need/dare + i/we cả hai chiều, wh-
-     *  why/when/where/who/which/what, aux was/does/did/are/am
-     *  (+ supposed to), giả định suppose/assuming/in case/
-     *  when we/once we/"to enable is safe", hướng dẫn steps/
-     *  walkthrough/method/way/teach/show steps, Việt khi nào/
-     *  ai/liệu/giả sử/dạy tôi/giải thích/để làm gì đều không
-     *  chạm. Chỉ can/could/would you + lệnh rõ mới chạy. */
-    private static boolean questionCheckOrNegated(String raw, String f) {
+    /** NEG-06 (Lead chốt đóng lớp parser): ALLOWLIST imperative
+     *  chặt, KHÔNG blacklist nữa. Chỉ câu lệnh rõ khớp TOÀN BỘ
+     *  dạng sau mới chạm máy:
+     *    [please | can/could/would you (please) | cho tôi/mình/em]
+     *    + động từ (bật/tắt/đổi/mở/vào, enable/disable/toggle/open)
+     *    + [cho tôi/mình/em] + đích
+     *    + tối đa 2 hậu tố [cho tôi/mình/em | please | right away
+     *      | ngay]
+     *  Mọi câu khác chứa đích (hỏi, phủ định, giả định, hướng dẫn,
+     *  modal lạ, thêm chữ bất kỳ, dấu ?) đều không khớp -> trả
+     *  rỗng/false = không chạm, escalate cho Lead. Thêm biến thể
+     *  phủ định mới không mở lỗ được nữa vì mặc định là reject;
+     *  muốn nhận thêm dạng lệnh phải sửa grammar này + test. */
+    private static final String IMP_PREFIX =
+            "(?:please |(?:can|could|would) you (?:please )?"
+            + "|cho (?:toi|minh|em) )?";
+    private static final String IMP_SUFFIX =
+            "(?: cho (?:toi|minh|em)| please| right away| ngay){0,2}";
+    private static final java.util.regex.Pattern ADB_WIFI_CMD =
+            java.util.regex.Pattern.compile("^" + IMP_PREFIX
+            + "(bat|tat|doi|enable|disable|toggle)"
+            + "(?: cho (?:toi|minh|em))?"
+            + " (?:go loi wifi|go loi khong day"
+            + "|wireless debugging|adb wifi)" + IMP_SUFFIX + "$");
+    private static final java.util.regex.Pattern DEV_OPTIONS_CMD =
+            java.util.regex.Pattern.compile("^" + IMP_PREFIX
+            + "(?:mo|vao|open)(?: cho (?:toi|minh|em))?"
+            + " (?:tuy chon nha phat trien|developer options)"
+            + IMP_SUFFIX + "$");
+    /** Dấu ? bị foldVi xoá nên phải chặn trên raw đã clean
+     *  (NFKC: ？ -> ?): "bật ...?" là hỏi, không phải lệnh.
+     *  "đợi" fold trùng "đổi" (doi) nên loại theo token có dấu:
+     *  đợi = chờ, không phải đổi trạng thái. */
+    private static boolean imperativeBlockedRaw(String raw) {
         String cleaned = cleanRaw(raw);
-        if (cleaned.contains("?") || cleaned.contains("؟")
-                || cleaned.contains("‽"))
+        if (cleaned.contains("?") || cleaned.contains("\u061F")
+                || cleaned.contains("\u203D"))
             return true;
-        // "chớ" có dấu là phủ định bất kể vị trí; fold mất dấu nên
-        // phải soi raw đã clean (NFKC/zero-width, NFC gộp tổ hợp).
         String nfc = java.text.Normalizer.normalize(cleaned,
                 java.text.Normalizer.Form.NFC);
         for (String t : nfc.split("[^\\p{L}]+"))
-            if ("chớ".equals(t)) return true;
-        String p = " " + f + " ";
-        String[] phrases = {" kiem tra ", " trang thai ", " the nao ",
-            " la gi ", " o dau ", " hay khong ", " duoc khong ",
-            " co phai ", " phai khong ", " vi sao ", " tai sao ",
-            " theo doi ", " bat dau "};
-        for (String ph : phrases) if (p.contains(ph)) return true;
-        // NEG-04 theo lớp: một regex cho cả họ câu hỏi/giả định/
-        // hướng dẫn, không liệt kê từng biến thể. "can/could you"
-        // không khớp (you không thuộc i/we) nên lệnh nhờ việc chạy.
-        String[] classes = {
-            // modal + i/we và i/we + modal (hỏi ý/đề xuất/tuyên bố
-            // nghĩa vụ): NEG-04 can/could/shall/may/would/should +
-            // NEG-05 will/might/must/ought/need/dare, cả hai chiều,
-            // kể cả trạng từ chen giữa i/we và modal (i really must)
-            // và rút gọn i/we ll (will), i/we d (would).
-            "\\b(can|could|shall|may|would|should|will|might|must"
-                + "|ought|need|dare)\\s+(i|we)\\b",
-            "\\b(i|we)\\s+(\\w+\\s+)?(can|could|shall|may|would"
-                + "|should|will|might|must|ought|need|dare)\\b",
-            "\\b(i|we)\\s+(ll|d)\\b",
-            // modal + you ngoài can/could/would you là hỏi, không
-            // phải lệnh nhờ việc đã chốt giữ.
-            "\\b(shall|may|should|will|might|must|ought|need|dare)"
-                + "\\s+you\\b",
-            // how... / is it... : hỏi cách/trạng thái/điều kiện.
-            "\\bhow\\b", "\\bis\\s+it\\b",
-            // NEG-05 wh-: why/when/where/who/which/what (+ how ở
-            // trên) ở bất kỳ vị trí nào đều là câu hỏi.
-            "\\b(why|when|where|who|which|what)\\b",
-            // if / what happens (if|when) / do|does + i/we (need...).
-            "\\bif\\b",
-            "\\b(do|does)\\s+(i|we)\\b",
-            // NEG-05 aux đảo ngữ was/does/did/are/am (+ were/is)
-            // với i/we/it/you/this/that, does + V-ing, và mọi
-            // "supposed to" (am/are/was i/we supposed to...).
-            "\\b(was|were|does|did|are|am|is)\\s+"
-                + "(i|we|it|you|this|that)\\b",
-            "\\bdoes\\s+\\w+ing\\b",
-            "\\bsupposed\\s+to\\b",
-            // NEG-05 giả định: suppose/supposing/assuming/assume,
-            // in case, when/once + i/we (when đã chặn ở wh-),
-            // "to enable/open ... is safe/ok/..." và V-ing ... is.
-            "\\b(suppose|supposing|assuming|assume|assumed)\\b",
-            "\\bin\\s+case\\b",
-            "\\b(once|when)\\s+(i|we)\\b",
-            "\\bto\\s+(enable|disable|toggle|open)\\b.*\\bis\\b",
-            "\\b(enabling|disabling|toggling|opening)\\b.*\\bis\\b",
-            "\\bis\\s+(safe|ok|okay|alright|allowed|necessary"
-                + "|possible|risky|dangerous)\\b",
-            // Việt: cách/nên/nếu/hướng dẫn (+động từ) = hỏi, không lệnh.
-            // Fold mất dấu: cach/nen/neu/huong dan không xuất hiện
-            // trong lệnh rõ bật/tắt/mở đích này.
-            "\\b(cach|nen|neu)\\b",
-            "\\bhuong\\s+dan\\b", "\\bchi\\s+dan\\b",
-            // NEG-05 Việt: khi nào/ai/liệu/giả sử (giả định)/
-            // dạy tôi/giải thích/để làm gì = hỏi, không lệnh.
-            "\\bkhi\\s+nao\\b", "\\bai\\b", "\\blieu\\b",
-            "\\bgia\\s+(su|dinh)\\b",
-            "\\bday\\s+(toi|minh|em)\\b",
-            "\\bgiai\\s+thich\\b",
-            "\\bde\\s+lam\\s+gi\\b",
-            // Anh cùng lớp hướng dẫn: guide/instructions/tutorial
-            // + NEG-05 steps/walkthrough/method/way/teach/
-            // show steps. "right away" không khớp \\bway\\b.
-            "\\b(guide|instruction|instructions|tutorial)\\b",
-            "\\bstep\\s+by\\s+step\\b",
-            "\\b(steps?|walkthrough|method|way|teach|teaching)\\b",
-            "\\bshow\\b.*\\bsteps?\\b"};
-        for (String rx : classes)
-            if (java.util.regex.Pattern.compile(rx).matcher(f).find())
-                return true;
-        String[] tokens = {"dung", "khong", "chua", "khoan", "cam",
-            "ngung", "dang", "xem", "hoi", "sao", "tranh",
-            // n't đã chuẩn hoá thành "not"; dạng không nháy giữ lại.
-            "don", "dont", "not", "never", "should", "cannot",
-            "cant", "wont", "isnt", "arent", "doesnt", "shouldnt",
-            "couldnt", "wouldnt", "didnt", "hasnt", "havent",
-            "no", "nope",
-            // NEG-03: "avoid enable/open ..." là tránh, không chạm.
-            "avoid"};
-        String[] words = f.split(" ");
-        for (String t : words)
-            for (String bad : tokens) if (bad.equals(t)) return true;
-        // "cho" không dấu trước động từ: "cho bat ..." = chớ bật,
-        // nhưng "cho toi/minh/phep bat ..." là nhờ/cho phép, và
-        // "bat ... cho toi" (cho sau động từ) là lệnh thật.
-        int firstVerb = -1;
-        for (int i = 0; i < words.length; i++) {
-            String t = words[i];
-            if ("bat".equals(t) || "tat".equals(t) || "doi".equals(t)
-                    || "enable".equals(t) || "disable".equals(t)
-                    || "toggle".equals(t) || "mo".equals(t)
-                    || "vao".equals(t) || "open".equals(t)) {
-                firstVerb = i; break;
-            }
-        }
-        for (int i = 0; i < words.length; i++) {
-            if (!"cho".equals(words[i])) continue;
-            if (firstVerb >= 0 && i > firstVerb) continue;
-            String next = i + 1 < words.length ? words[i + 1] : "";
-            if ("toi".equals(next) || "minh".equals(next)
-                    || "phep".equals(next) || "em".equals(next)
-                    || "anh".equals(next) || "chi".equals(next)
-                    || "ban".equals(next)) continue;
-            return true;
-        }
+            if ("\u0111\u1EE3i".equals(t)) return true;
         return false;
     }
-    /** Parse lệnh Gỡ lỗi Wi-Fi fail-closed: chỉ đúng MỘT động từ
-     *  rõ ràng bật/tắt/đổi (enable/disable/toggle) kèm đích gỡ lỗi
-     *  mới trả on/off/toggle. Câu hỏi, kiểm tra, phủ định, bật+tắt
-     *  cùng lúc, mở/xem, mode lạ, không động từ: trả "" = không
-     *  chạm. "không dây" là tên đích, không phải phủ định. */
+    /** Parse lệnh Gỡ lỗi Wi-Fi theo ALLOWLIST trên: khớp toàn bộ
+     *  mới trả on/off/toggle, ngoài ra "" = không chạm. */
     static String adbWifiMode(String raw) {
-        if (raw == null) return "";
-        String f = foldVi(raw);
-        boolean target = f.contains("go loi wifi")
-                || f.contains("go loi khong day")
-                || f.contains("wireless debugging")
-                || f.contains("adb wifi");
-        if (!target) return "";
-        String stripped = f.replace("go loi khong day", "go loi");
-        if (questionCheckOrNegated(raw, stripped)) return "";
-        boolean on = false, off = false, toggle = false;
-        for (String t : stripped.split(" ")) {
-            if ("bat".equals(t) || "enable".equals(t)) on = true;
-            else if ("tat".equals(t) || "disable".equals(t)) off = true;
-            else if ("doi".equals(t) || "toggle".equals(t)) toggle = true;
-        }
-        int kinds = (on ? 1 : 0) + (off ? 1 : 0) + (toggle ? 1 : 0);
-        if (kinds != 1) return "";
-        return on ? "on" : off ? "off" : "toggle";
+        if (raw == null || imperativeBlockedRaw(raw)) return "";
+        java.util.regex.Matcher m =
+                ADB_WIFI_CMD.matcher(foldVi(raw));
+        if (!m.matches()) return "";
+        String verb = m.group(1);
+        if ("bat".equals(verb) || "enable".equals(verb)) return "on";
+        if ("tat".equals(verb) || "disable".equals(verb)) return "off";
+        return "toggle";
     }
-    /** Mở Tùy chọn nhà phát triển cũng fail-closed: phải có mở/vào
-     *  rõ ràng, không câu hỏi/kiểm tra/phủ định/bật-tắt-đổi. */
+    /** Mở Tùy chọn nhà phát triển theo cùng ALLOWLIST: khớp toàn
+     *  bộ dạng mở/vào/open + đích mới true, ngoài ra false. */
     static boolean devOptionsOpenRequest(String raw) {
-        if (raw == null) return false;
-        String f = foldVi(raw);
-        if (!f.contains("tuy chon nha phat trien")
-                && !f.contains("developer options")) return false;
-        if (questionCheckOrNegated(raw, f)) return false;
-        boolean open = false;
-        for (String t : f.split(" ")) {
-            if ("mo".equals(t) || "vao".equals(t) || "open".equals(t))
-                open = true;
-            if ("bat".equals(t) || "tat".equals(t) || "doi".equals(t)
-                    || "toggle".equals(t)) return false;
-        }
-        return open;
+        if (raw == null || imperativeBlockedRaw(raw)) return false;
+        return DEV_OPTIONS_CMD.matcher(foldVi(raw)).matches();
     }
     /** Switch chỉ được chạm khi cùng hàng nhãn: tâm dọc của switch
      *  nằm trong bounds dọc của nhãn VÀ bounds hai bên chồng nhau.
