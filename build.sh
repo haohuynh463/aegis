@@ -101,10 +101,14 @@ cp "$WORK/unsigned.apk" "$WORK/packaged.apk"
 (cd "$WORK/dex" && zip -q "$WORK/packaged.apk" classes.dex)
 # Thư viện native arm64: llama + sherpa-onnx, đóng gói lib/arm64-v8a/
 if [ -d "$SRC/jniLibs/arm64-v8a" ]; then
+  if [ "${AEGIS_NO_NATIVE:-0}" = "1" ]; then
+    echo "AEGIS_NO_NATIVE=1: bỏ native arm64 cho emulator x86_64"
+  else
   mkdir -p "$WORK/native/lib/arm64-v8a"
   cp "$SRC"/jniLibs/arm64-v8a/*.so "$WORK/native/lib/arm64-v8a/" 2>/dev/null || true
   (cd "$WORK/native" && zip -q -r "$WORK/packaged.apk" lib)
   ls -lh "$WORK/native/lib/arm64-v8a/"
+  fi
 fi
 "$BT/zipalign" -f -p 4 "$WORK/packaged.apk" "$WORK/aligned.apk"
 
