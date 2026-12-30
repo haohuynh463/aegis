@@ -202,6 +202,7 @@ public final class FloatingButton {
     // mồ côi, attach mới phải gỡ xong mới được tạo icon thứ hai.
     private static View orphanRoot = null;
     private static volatile int detachCount = 0;
+    private static volatile boolean attachCounted = false;
     private static volatile int hideForCommandCount = 0;
     private static volatile int captureHideDepth = 0;
     private static volatile long hiddenSinceMs = 0;
@@ -4666,7 +4667,7 @@ public final class FloatingButton {
             try { wm.removeView(bubbleRoot); } catch (Exception ignored) {}
             try { wm.addView(bubbleRoot, bubbleParams); } catch (Exception ignored) {}
             refreshSingleIcon();
-            attachCount++;
+            attachCount++; attachCounted = true;
             lastAttachError = "";
             AppState.audit(ctx, "FLOATING_ON", "type=" + overlayType);
         } catch (Throwable e) {
@@ -5098,6 +5099,7 @@ public final class FloatingButton {
             confirmText = null; confirmScroll = null;
             actionRow = null; panel = null; expanded = false;
             cancelDesiredVisible = false; confirmInFlightId = "";
+            if (attachCounted) { detachCount++; attachCounted = false; }
             return;
         }
         Context base = root.getContext();
@@ -5108,7 +5110,12 @@ public final class FloatingButton {
         // Bounds/gap/side reset [-1]/-1/none, không stale sau detach.
         try { root.setVisibility(View.GONE); root.setAlpha(0f); }
         catch (Throwable ignored) {}
-        try { if (wm != null) wm.removeViewImmediate(root); detachCount++; }
+        try { if (wm != null) wm.removeViewImmediate(root); }
+        catch (Throwable ignored) {}
+        // Đếm detach một lần cho mỗi attach kể cả khi hệ thống đã gỡ
+        // overlay trước (removeViewImmediate ném lỗi): attach-detach
+        // phản ánh số icon đang gắn, không tích lũy giả.
+        if (attachCounted) { detachCount++; attachCounted = false; }
         catch (Throwable ignored) {}
         if (root.isAttachedToWindow()) {
             // Gỡ không hết: giữ mồ côi để attach sau gỡ tiếp, tuyệt
