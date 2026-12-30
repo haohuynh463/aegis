@@ -542,6 +542,18 @@ public final class FloatingButton {
                 return;
             }
             if (root == null) { attach(appContext); return; }
+            // MỘT icon duy nhất: root còn attached thì giữ nguyên
+            // bất kể owner/type đổi; detach+attach lại là đường sinh
+            // icon trùng khi removeView không hết (đo thật 09:34
+            // ba icon). Chỉ attach lại khi root thật sự rớt cửa sổ.
+            if (root.isAttachedToWindow()) {
+                if (root.getVisibility() != View.VISIBLE) {
+                    root.setVisibility(View.VISIBLE);
+                    root.setAlpha(1f);
+                }
+                lastEnsureAction = "single_icon_keep_attached_root";
+                return;
+            }
             if (AppState.accessibility != null && attachOwner != AppState.accessibility) {
                 // AccessibilityService instance đổi sau cài đè/rebind: cửa sổ
                 // cũ bị WindowManager gỡ nhưng root vẫn báo attached (đo thật
@@ -3597,7 +3609,9 @@ public final class FloatingButton {
                 needsConfirm) && confirmScroll != null;
         boolean showConfirm = AegisLogic.confirmButtonShows(expanded,
                 needsConfirm, pendingConfirm != null);
-        boolean showCancel = expanded && (needsConfirm
+        boolean showCancel = expanded && ConfirmCardQueue.pending(
+                appContext == null ? null : appContext) == null
+                && (needsConfirm
                 || (isCancellableState(state) && appContext != null
                     && PlaybookEngine.hasCancellableRequest(appContext)));
         cancelDesiredVisible = showCancel;
@@ -3666,7 +3680,20 @@ public final class FloatingButton {
                         b.setAllCaps(false);
                         b.setText(choice);
                         b.setContentDescription("choice-" + choice);
-                        b.setMinHeight(dp(appContext, 48));
+                        b.setTextSize(15);
+                        b.setTypeface(Typeface.DEFAULT_BOLD);
+                        b.setTextColor(Color.rgb(241, 245, 249));
+                        b.setSingleLine(true);
+                        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                        b.setPadding(dp(appContext, 16), 0,
+                                dp(appContext, 16), 0);
+                        GradientDrawable choiceBg = new GradientDrawable();
+                        choiceBg.setColor(Color.rgb(30, 41, 59));
+                        choiceBg.setCornerRadius(dp(appContext, 14));
+                        choiceBg.setStroke(Math.max(1, dp(appContext, 1)),
+                                Color.argb(170, 56, 189, 248));
+                        b.setBackground(choiceBg);
+                        b.setMinHeight(dp(appContext, 52));
                         b.setOnClickListener(v -> {
                             try { ConfirmCardQueue.choose(appContext, cid, choice); }
                             catch (Throwable ignored) {}
@@ -3694,6 +3721,7 @@ public final class FloatingButton {
         if (actionRow != null)
             actionRow.setVisibility(AegisLogic.actionRowVisible(
                     showText, showConfirm, showCancel)
+                    || (expanded && card != null)
                     ? View.VISIBLE : View.GONE);
         if (expanded && appContext != null && root != null)
             root.post(() -> adjustExpandedForKeyboard(appContext));
@@ -3740,8 +3768,13 @@ public final class FloatingButton {
                 if (ow != null) ow.removeViewImmediate(orphanRoot);
             } catch (Throwable ignored) {}
             if (orphanRoot.isAttachedToWindow()) {
-                lastAttachError = "orphan_root_still_attached_single_icon_guard";
-                return;
+                // Gỡ không hết: ẩn hẳn mồ côi rồi mới attach, màn
+                // hình chỉ còn MỘT icon dù cửa sổ cũ chưa chết.
+                try {
+                    orphanRoot.setVisibility(View.GONE);
+                    orphanRoot.setAlpha(0f);
+                } catch (Throwable ignored) {}
+                lastAttachError = "orphan_hidden_single_icon_guard";
             }
             orphanRoot = null;
         }
@@ -4695,6 +4728,9 @@ public final class FloatingButton {
         // Lưu vị trí icon trước khi mở, đóng panel khôi phục đúng chỗ cũ.
         if (!expanded && params != null) savedIconY = params.y;
         expanded = true;
+        // Mở panel: khôi phục thẻ xác nhận pending (kể cả sau cài
+        // đè/restart) + chỉ 2 nút lựa chọn, không Hủy yêu cầu thừa.
+        updateConfirmVisibility();
         hideDetailBubbleNow();
         refreshSingleIcon();
         updateStatusCard(Math.max(0, System.currentTimeMillis() - stateSinceMs));
@@ -4915,6 +4951,8 @@ public final class FloatingButton {
         // Detach/gắn lại icon không xóa chủ lane đang chạy; deadline của
         // từng token vẫn tự gỡ đúng chủ, gắn lại hiện đúng cờ còn lại.
         // Bounds/gap/side reset [-1]/-1/none, không stale sau detach.
+        try { root.setVisibility(View.GONE); root.setAlpha(0f); }
+        catch (Throwable ignored) {}
         try { if (wm != null) wm.removeViewImmediate(root); detachCount++; }
         catch (Throwable ignored) {}
         if (root.isAttachedToWindow()) {
