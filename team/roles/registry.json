@@ -1,30 +1,30 @@
 {
   "code-main": {
     "prompt": "prompts/agents/code-main.txt",
-    "sha256": "658a60f324626ef3d9de16bfd3854c65c0c87fe175d9d714a950ec437e071ab4"
+    "sha256": "2b8420f565a374efeb57e221c734c664c836bbc3fd299a3e34ab801f68607ad5"
   },
   "code-sup": {
     "prompt": "prompts/agents/code-sup.txt",
-    "sha256": "c2430f84faa8c2470dbe0506e99eff1d2d7a1c7a3f7e41840cf59b9d03abde2a"
+    "sha256": "7922f5b230f2b0267f1e0939cbb35c4943fb5982cef9ebb0734f68bddab010e2"
   },
   "debug-device": {
     "prompt": "prompts/agents/debug-device.txt",
-    "sha256": "58a7cf3a84c86820c1bdef4c32e94d3dbdfdf98e9ca365bff703114050ce0666"
+    "sha256": "409a7079089aa5953c611317f15728bd4c1f22f98303ab6b3646147c9b8310f3"
   },
   "debug-emulator": {
     "prompt": "prompts/agents/debug-emulator.txt",
-    "sha256": "2f0389baee33889ebfec81c576b22c04f27d1e3d507e7e5ed51b6706c1a1661e"
+    "sha256": "529d1b7db41b04c69d8c04f8c14a68de46ca83bd8a8b486e586ebe5984d60392"
   },
   "lead": {
     "prompt": "prompts/agents/lead.txt",
-    "sha256": "d1b67ea8af838053bfd4c1a8483298d429cfd12e60cee24fab2ee49e8a422c59"
+    "sha256": "d9810c262b7d1a377879dc1d063f52f4675a859f2077e94802e9d4fef3469cb6"
   },
   "ui-device": {
     "prompt": "prompts/agents/ui-device.txt",
-    "sha256": "c89e465e952a0b6bcdccc8053cc9ce7b1b6447f03720df6e39eb2be2f87725ef"
+    "sha256": "f953c8b81a2aa307c5a9bc02b3293d252a8cfec8894efaf3b93db25cfb9e0075"
   },
   "ui-emulator": {
     "prompt": "prompts/agents/ui-emulator.txt",
-    "sha256": "01cac5385a610496f232ab3839c120690ada180276a33138a6f56adfa7520971"
+    "sha256": "47d9a5db8b8dd9775d7ccc74b76f02fae9fe6601078178af934786d22567b71c"
   }
 }

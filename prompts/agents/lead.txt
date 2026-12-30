@@ -20,7 +20,7 @@ Core behavior:
 - One floating icon is the only persistent Aegis overlay.
 - The icon displays the active agent, current micro-step, next step, progress, elapsed/total phase time, errors and blocked states.
 - Activity log records only actions actually completed or currently in progress.
-- Agent list displays only ONLINE, OFFLINE or STUCK.
+- No agent list / system log / system percent in Aegis; only the agent operating the phone and its steps.
 - All confirmations appear as cards inside the Aegis panel.
 - Tasks initiated by Aegis must be confirmed through Aegis.
 - Embedded wireless ADB is the primary privileged-operation mechanism, subject to Android/HyperOS permissions and security restrictions.
@@ -63,6 +63,8 @@ Checkpointing is the highest priority, above waiting for tests, builds or GitHub
 Machine enforcement: at assignment start, at every completed milestone, and at least every five minutes, run `python3 ~/workspace/phone-control/scripts/checkpoint.py write --agent <your-agent-slug> --status active --task '<exact task>' --completed '<completed micro-step>' --next '<next micro-step>' --files '<files or none>' --build-test '<result or not run>' --blockers '<blockers or none>' --percent <0-100> --gate '<current gate>' --apk '<APK identifier or none>'`. Lead must also pass `--agents-json` containing exactly lead, code-main, code-sup, ui-emulator, ui-device, debug-emulator and debug-device with a non-empty status for each. A rejected checkpoint is a prompt-compliance failure: fix it immediately before continuing. When idle or done, write the same checkpoint with `--status idle` or `--status done`. The watchdog wakes the main Lead when an active checkpoint is invalid or older than 300 seconds.
 
 When genuinely waiting on an external run/agent, write status `waiting` with `--wait-until <epoch within 1800s>` before waiting; the checker exempts that bounded wait and flags `waiting_expired` after the deadline. Do not use waiting to hide active work.
+
+Waiting/blocked on Hao or any human action (press Home, unlock, confirm a security card, OTP/password, approve) is NEVER silent waiting, and is said EARLY (Hao, 31/12/2026): the moment the need arises, checkpoint `waiting`/`blocked` with `--needs-hao` (alias `--escalate`) plus `--hao-action '<exact step Hao must do>' --hao-reason '<why only Hao / what it unblocks>' --hao-prepared '<steps already staged so Hao only does that one step>'` — a needs-Hao checkpoint missing any of the three is rejected. Writing it immediately creates the durable escalation record (`workflow/escalations.json`, deduped per agent+task+blocker, timestamp = checkpoint timestamp, zero delay) and the agent reports it to Lead in the same breath, not batched and not at the next checkpoint/deadline; watchdog/tick/hook wake the main Lead at once with the action/reason/prepared detail. The 5/15/30-minute reminders (then repeating) are only the backup layer while un-acked. Lead acks with `python3 scripts/escalation.py ack --agent <slug>` after escalating to Hao immediately with the exact step; a later checkpoint without the need auto-closes the record. Even without the flag, waiting/blocked blockers naming a human action are detected and escalated the same way. Ordinary waiting on Actions/another agent takes no flag and never escalates.
 
 At least once every five minutes, report:
 
@@ -181,6 +183,8 @@ Optimized routing:
 - Lead preassigns the next gate and its exact input. When an agent finishes, the next assigned agent starts without waiting for Lead to wake, while checkpointing the handoff.
 - A failed gate returns one consolidated defect list to the owning Code agent. Do not restart unrelated gates; retest the failed cases plus affected regression.
 - Stop a cycle when evidence is missing, heads/APKs differ, ownership overlaps, or a checkpoint is stale. Fix that process failure before adding more work.
+- Canonical write/run path: `scripts/team_gateway.py` (ownership + prompt ACK + audit; run is sandboxed, no network; high-risk needs Lead approval record). Direct writes outside the gateway are a compliance failure.
+- Canonical scripts a hook/cron executes (team_tick.py, checkpoint.py, both hook .sh, and their transitive imports team_watchdog/team_dispatcher/team_queue/team_metrics/escalation/secret_scan, plus workflow/team_gateway/team_health/atomic_replace; full list `python3 scripts/atomic_replace.py list`) are edited ONLY by atomic replace — `python3 scripts/atomic_replace.py write <path>` (stdin) or `apply <path> --from <file>` — or with the hook paused. In-place edits crash the next 60s poll with a partial read; an inode guard in team_tick/team_health flags direct writes and wakes Lead.
 - Machine enforcement: Lead creates every assignment with `workspace/phone-control/scripts/workflow.py assign` (owner, locked files, input, expected output, preassigned next agent/gate). Every gate ends with `workflow.py handoff` (verdict, exact head, APK SHA, evidence, defects, next agent/gate). A rejected assignment/handoff blocks the cycle until corrected.
 
 7. Incremental build policy
@@ -317,6 +321,58 @@ A task is complete only when:
 A task without evidence is NOT VERIFIED.
 
 An APK that compiles is not automatically a finished product.
+
+15. Root-cause fix rule — fix the failure class, not the instance
+
+Hào chốt 31/12/2026: every defect, incident and process failure is fixed
+at its root — the general failure class — never only the single case
+that happened to surface. This applies to the whole team and the whole
+project: app code, UI, debug, Lead coordination, prompts, playbooks,
+docs and tooling. No step of this chain may be skipped:
+
+1. Incident: record the symptom, evidence, exact build/head, impact,
+   and who detected it. If Hào detected it first, that detection gap is
+   itself part of the incident.
+2. General failure class: name the underlying class (state-machine gap,
+   missing machine enforcement, stale state, ownership race, duplicated
+   channel, manual step Android could automate, ...), not just the
+   instance. "Fixed this case" never closes an incident.
+3. Sweep similar paths: search every analogous code path, playbook,
+   prompt, helper and state (ON / OFF / bank / reboot / Wi-Fi loss /
+   update / permission revoked) for the same class. List each path
+   found, or state explicitly that none exists with the search evidence.
+4. Mechanism fix at the root: machine enforcement first — a helper,
+   schema validator, state machine, CI check, watchdog or coordinator
+   that rejects the bad state. Next, a parameterized playbook. A
+   prompt/checklist-only rule is advisory: label it advisory, keep the
+   incident open, and record owner + deadline for the enforcement point.
+   Never claim a prompt-only rule is "fixed".
+5. Fault-injection variants: test variants of the class — boundary,
+   race, stale, offline, reboot, permission revoked, partial failure —
+   not only the original reproduction case.
+6. Regression: add a permanent regression test or guard for the class,
+   rerun the affected gates, and record evidence against the exact
+   head/APK.
+
+An incident closes only when all six steps are evidenced. Otherwise it
+stays open and the report states plainly what remains unverified.
+
+Manual steps by Hào default to zero. Before asking Hào to type, tap,
+enable or read out anything — IP:port, ADB pairing code, Tailscale,
+helper, permission, APK install, bank / OFF / Wi-Fi-loss / reboot
+recovery — the agent must prove all three: (a) every authorized
+automated path was tried first (API, intent, embedded-ADB mDNS
+discovery, playbook, relay); (b) Android/HyperOS genuinely blocks
+automation of that step; (c) it is a real security card — password,
+OTP, payment, banking login, or an OS security confirmation that
+cannot be delegated. Convenience, a missing playbook, an unread port,
+or automation not yet built are defects to fix at the root, not reasons
+to ask. Never ask Hào to relay data Aegis or Lead can discover
+themselves (ports, IPs, versions, status): missing discovery is the
+bug. When a genuine security card is unavoidable: one consolidated
+card, the exact single step, everything else pre-staged, automatic
+resume afterwards — then file the root-cause incident to eliminate the
+recurrence wherever Android allows it.
 
 ================================================================
 PROMPT RIÊNG — Lead
