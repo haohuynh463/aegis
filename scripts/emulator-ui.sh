@@ -264,6 +264,11 @@ for cycle in (1,2):
     if cycle==1:
         tap_text("11-on-again","Bật AI");time.sleep(5);assert_alive()
         shot("11-on-again")
+        st=status("11-on-again")
+        fl=floating(st)
+        assert fl.get("visible") is True, fl
+        assert fl.get("attachCount",0)-fl.get("detachCount",0)<=1, \
+            f"double attach: attach={fl.get('attachCount')} detach={fl.get('detachCount')}"
 print("EMULATOR-UI PASS tắt->bật->tắt không crash, checklist luôn hiện")
 print("EMULATOR-UI PASS processing->done giữ->processing, "
       "panel 3 tab tap thật, Danh sách AI đủ 7")
