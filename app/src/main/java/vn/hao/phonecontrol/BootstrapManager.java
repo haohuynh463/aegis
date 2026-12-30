@@ -130,6 +130,12 @@ public final class BootstrapManager {
     private static Context appCtx;
     private static void mark(String id, String state, String detailVi, long laneStartMs) {
         Component comp = c(id);
+        if (state.equals(comp.state) && detailVi.equals(comp.detailVi)
+                && ("ready".equals(state) || "off".equals(state)
+                        || "not_needed".equals(state))) {
+            comp.updatedAtMs = System.currentTimeMillis();
+            return;
+        }
         comp.state = state;
         comp.detailVi = detailVi;
         comp.updatedAtMs = System.currentTimeMillis();

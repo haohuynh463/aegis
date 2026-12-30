@@ -231,9 +231,9 @@ st = wait_for("05-done",
               lambda s: floating(s).get("state") == "done"
               and floating(s).get("visible") is True
               and floating(s).get("detailBubbleVisible") is True, 30)
-shot("05-done")
 time.sleep(2)
 st = status("06-done-held")
+shot("05-done")
 assert floating(st).get("state") == "done", \
     f"done không giữ đủ: {floating(st).get('state')}"
 
