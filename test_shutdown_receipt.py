@@ -251,7 +251,7 @@ def main():
     assert "effectiveImePx" in fb and "availH - fixedH" in fb
     assert "actionH" not in fb.split("adjustExpandedForKeyboard")[1].split("private static void expand")[0]
     assert "confirmScroll" in fb
-    assert 'label = "Chờ nhu cầu · chưa mở"' in main
+    assert 'label = "Chờ nhu cầu"' in main
     assert "receiptShownSeq" in main and "verdictProblem" in main
     assert "entryColors.add(journalStateColor" in fb and "agentViForState" in fb
     assert "Math.max(0, screenWidth(c) - dp(c, 16))" in fb
