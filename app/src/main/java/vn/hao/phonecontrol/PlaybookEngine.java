@@ -637,6 +637,11 @@ public final class PlaybookEngine {
             if ("delete_confirmed_junk".equals(action)
                     && !b.optBoolean("confirmBeforeExecute", false))
                 throw new Exception("delete_confirmed_junk_requires_confirm");
+            if ("set_adb_wifi".equals(action)
+                    && !AegisLogic.isValidAdbWifiMode(
+                        steps.getJSONObject(i).optString("mode")))
+                throw new Exception("invalid_adb_wifi_mode:"
+                    + steps.getJSONObject(i).optString("mode"));
             if (!action.matches("open_app|tap_text|type_text|wait_text|assert_text|"
                     + "assert_absent|flashlight_on|flashlight_off|weather|"
                     + "idle_on|idle_off|ask_user|stop|wait_ms|set_alarm|open_conversation|set_play_protect"
@@ -709,9 +714,24 @@ public final class PlaybookEngine {
         JSONObject alarm = (foldedAll.contains("messenger") || foldedAll.contains("nhan "))
                 ? null : dynamicAlarm(text);
         if (alarm != null) return run(ctx, alarm, text, execute, t0, gen, confirmBypass);
+        // Fail-closed Gate C: đích Gỡ lỗi Wi-Fi/dev-options mà
+        // parse không rõ ràng (hỏi/kiểm tra/phủ định/bật+tắt)
+        // thì KHÔNG cho seed trigger khớp chuỗi con chạy thay
+        // (vd "kiểm tra bật gỡ lỗi wifi chưa" chứa trigger bật).
+        String fw = f.replace("wi fi", "wifi");
+        boolean adbTarget = fw.contains("go loi wifi")
+                || fw.contains("go loi khong day")
+                || fw.contains("wireless debugging")
+                || fw.contains("adb wifi");
+        boolean devTarget = f.contains("tuy chon nha phat trien")
+                || f.contains("developer options");
+        boolean devBlocked = (adbTarget
+                    && AegisLogic.adbWifiMode(text).isEmpty())
+                || (devTarget && !adbTarget
+                    && !AegisLogic.devOptionsOpenRequest(text));
         JSONArray a = books(ctx);
         JSONObject best = null; int bestScore = -1;
-        for (int i = 0; i < a.length(); i++) {
+        for (int i = 0; !devBlocked && i < a.length(); i++) {
             JSONObject b = a.getJSONObject(i);
             if ((foldedAll.contains("messenger") || foldedAll.contains("nhan "))
                     && "set-alarm-generic".equals(b.optString("id"))) continue;
@@ -802,14 +822,17 @@ public final class PlaybookEngine {
      *  ngân hàng/Aegis OFF (guard ở executeStep). */
     private static JSONObject dynamicDevOptions(String text) throws Exception {
         String f = " " + LocalModel.fold(text).trim() + " ";
-        boolean adbWifi = f.contains("go loi wifi")
-                || f.contains("go loi khong day")
-                || f.contains("wireless debugging")
-                || f.contains("adb wifi");
+        String fw = f.replace("wi fi", "wifi");
+        boolean adbWifi = fw.contains("go loi wifi")
+                || fw.contains("go loi khong day")
+                || fw.contains("wireless debugging")
+                || fw.contains("adb wifi");
         boolean devOpts = f.contains("tuy chon nha phat trien")
                 || f.contains("developer options");
         if (!adbWifi && !devOpts) return null;
         if (!adbWifi) {
+            // Fail-closed: câu hỏi/kiểm tra/phủ định không mở gì.
+            if (!AegisLogic.devOptionsOpenRequest(text)) return null;
             return book("open-dev-options",
                 new String[]{"Mở Tùy chọn nhà phát triển"},
                 "Open Developer options and verify via accessibility; "
@@ -817,9 +840,11 @@ public final class PlaybookEngine {
                 new JSONArray().put(step("open_dev_options")
                     .put("timeoutMs", 10000)));
         }
-        String mode = f.contains(" tat ") ? "off"
-                : (f.contains(" doi ") || f.contains("toggle"))
-                        ? "toggle" : "on";
+        // Fail-closed (Gate C): chỉ bật/tắt/đổi rõ ràng mới chạy;
+        // câu hỏi/kiểm tra/phủ định/bật+tắt/mở/mode lạ -> null,
+        // không chạm máy, không mặc định on.
+        String mode = AegisLogic.adbWifiMode(text);
+        if (mode.isEmpty()) return null;
         return book("adb-wifi-" + mode,
             new String[]{"Bật Gỡ lỗi Wi-Fi", "Tắt Gỡ lỗi Wi-Fi",
                 "Đổi Gỡ lỗi Wi-Fi"},
@@ -1692,9 +1717,14 @@ public final class PlaybookEngine {
      *  ngân hàng đang hoạt động hoặc Aegis OFF. */
     private static JSONObject setAdbWifi(Context ctx, JSONObject s)
             throws Exception {
-        String mode = s.optString("mode",
-                s.optBoolean("enabled", true) ? "on" : "off")
+        // Fail-closed: mode ngoài on|off|toggle (thiếu/rỗng/lạ)
+        // reject ngay, không mặc định on, không chạm máy.
+        String mode = s.optString("mode", "")
                 .trim().toLowerCase(Locale.ROOT);
+        if (!AegisLogic.isValidAdbWifiMode(mode))
+            return new JSONObject().put("ok", false)
+                .put("mode", mode).put("touched", false)
+                .put("error", "invalid_adb_wifi_mode");
         int before = Settings.Global.getInt(ctx.getContentResolver(),
                 "adb_wifi_enabled", -1);
         int want = "toggle".equals(mode) ? (before == 1 ? 0 : 1)
@@ -1723,18 +1753,30 @@ public final class PlaybookEngine {
         boolean touched = false;
         long deadline = SystemClock.uptimeMillis()
                 + Math.max(3000, Math.min(s.optLong("timeoutMs", 15000), 30000));
-        // Tối đa 2 lượt chạm: hàng Gỡ lỗi không dây có thể mở
-        // trang con chứa công tắc thật; mỗi lượt đọc lại trạng
-        // thái, đạt want thì dừng ngay, không chạm thừa.
-        for (int attempt = 0; attempt < 2
+        // Chạm switch đúng 1 lần (chạm lại có thể đảo ngược);
+        // mở trang con qua nhãn đúng 1 lần, vẫn thiếu switch
+        // cùng hàng thì dừng, không chạm hàng kề/nhãn lần nữa.
+        // Chưa thấy nhãn thì cuộn tối đa 2 lần tìm.
+        boolean labelOpened = false;
+        int scrolls = 0;
+        for (int attempt = 0; attempt < 5
                 && SystemClock.uptimeMillis() < deadline; attempt++) {
             int now = Settings.Global.getInt(ctx.getContentResolver(),
                     "adb_wifi_enabled", -1);
             if (now == want) break;
-            if (!tapAdbWifiSwitch(a11y)) {
-                // Chưa thấy công tắc: cuộn danh sách dev-options.
+            int r = tapAdbWifiSwitch(a11y);
+            if (r == TAP_ADB_WIFI_NONE) {
+                if (scrolls >= 2) break;
+                scrolls++;
                 a11y.swipe(540, 1600, 540, 700, 350);
                 Thread.sleep(600);
+                continue;
+            }
+            if (r == TAP_ADB_WIFI_LABEL) {
+                if (labelOpened) break;
+                labelOpened = true;
+                touched = true;
+                Thread.sleep(700);
                 continue;
             }
             touched = true;
@@ -1745,6 +1787,7 @@ public final class PlaybookEngine {
                         "adb_wifi_enabled", -1) == want) break;
                 Thread.sleep(150);
             }
+            break;
         }
         int after = Settings.Global.getInt(ctx.getContentResolver(),
                 "adb_wifi_enabled", -1);
@@ -1753,36 +1796,55 @@ public final class PlaybookEngine {
                 .put("error", after == want ? ""
                         : "adb_wifi_verify_failed");
     }
-    /** Chạm công tắc cùng hàng chữ Gỡ lỗi không dây/Wireless
-     *  debugging (node checkable gần nhất theo chiều dọc); không
-     *  thấy công tắc thì chạm hàng chữ để mở trang con. Không
-     *  chạm hàng Wi-Fi thường (guard wifi_toggle_guard giữ). */
-    private static boolean tapAdbWifiSwitch(
+    private static final int TAP_ADB_WIFI_NONE = 0;
+    private static final int TAP_ADB_WIFI_SWITCH = 1;
+    private static final int TAP_ADB_WIFI_LABEL = 2;
+    /** Chạm switch CHỈ khi cùng hàng/bounds nhãn Gỡ lỗi không
+     *  dây/Wireless debugging/Gỡ lỗi Wi-Fi (tâm switch trong
+     *  bounds dọc nhãn, xem AegisLogic.switchSameRowAsLabel).
+     *  Không có switch cùng hàng (kể cả switch hàng kề rất gần,
+     *  nhiều switch cùng hàng gây mơ hồ, thiếu bounds): chạm
+     *  nhãn đúng vai mở trang con, caller chỉ cho 1 lần rồi
+     *  dừng. Không thấy nhãn: NONE để caller cuộn tìm. */
+    private static int tapAdbWifiSwitch(
             ControlAccessibilityService a11y) throws Exception {
         JSONObject tree = a11y.uiTree();
         JSONArray nodes = tree.optJSONArray("nodes");
-        if (nodes == null) return false;
-        JSONObject label = null;
+        if (nodes == null) return TAP_ADB_WIFI_NONE;
+        java.util.List<JSONObject> labels = new java.util.ArrayList<>();
         for (int i = 0; i < nodes.length(); i++) {
             JSONObject n = nodes.getJSONObject(i);
             String t = n.optString("text");
             if (t.contains("Gỡ lỗi không dây")
                     || t.contains("Wireless debugging")
-                    || t.contains("Gỡ lỗi Wi-Fi")) { label = n; break; }
+                    || t.contains("Gỡ lỗi Wi-Fi")) labels.add(n);
         }
-        if (label == null) return false;
-        JSONArray lb = label.optJSONArray("bounds");
-        int labelCy = label.optInt("centerY");
-        JSONObject bestSwitch = null; int bestDy = Integer.MAX_VALUE;
-        for (int i = 0; i < nodes.length(); i++) {
-            JSONObject n = nodes.getJSONObject(i);
-            if (!n.optBoolean("checkable")) continue;
-            int dy = Math.abs(n.optInt("centerY") - labelCy);
-            if (dy < bestDy) { bestDy = dy; bestSwitch = n; }
+        if (labels.isEmpty()) return TAP_ADB_WIFI_NONE;
+        for (JSONObject label : labels) {
+            JSONArray lb = label.optJSONArray("bounds");
+            if (lb == null || lb.length() < 4) continue;
+            int labelTop = lb.optInt(1), labelBottom = lb.optInt(3);
+            JSONObject sameRow = null;
+            int sameRowCount = 0;
+            for (int i = 0; i < nodes.length(); i++) {
+                JSONObject n = nodes.getJSONObject(i);
+                if (!n.optBoolean("checkable")) continue;
+                JSONArray nb = n.optJSONArray("bounds");
+                if (nb == null || nb.length() < 4) continue;
+                if (AegisLogic.switchSameRowAsLabel(labelTop,
+                        labelBottom, nb.optInt(1), nb.optInt(3))) {
+                    sameRowCount++;
+                    sameRow = n;
+                }
+            }
+            if (sameRowCount == 1)
+                return a11y.tap(sameRow.optInt("centerX"),
+                        sameRow.optInt("centerY"))
+                        ? TAP_ADB_WIFI_SWITCH : TAP_ADB_WIFI_NONE;
         }
-        if (bestSwitch != null && bestDy < 220)
-            return a11y.tap(bestSwitch.optInt("centerX"),
-                    bestSwitch.optInt("centerY"));
-        return a11y.tap(label.optInt("centerX"), labelCy);
+        JSONObject label = labels.get(0);
+        return a11y.tap(label.optInt("centerX"),
+                label.optInt("centerY"))
+                ? TAP_ADB_WIFI_LABEL : TAP_ADB_WIFI_NONE;
     }
 }

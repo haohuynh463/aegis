@@ -899,6 +899,73 @@ public final class AegisLogicTest {
                 && AegisLogic.afkShouldActivate(0.8f)
                 && AegisLogic.afkReleaseProgress(0.79f) == 0f
                 && AegisLogic.afkReleaseProgress(0.8f) == 1f);
+        // Gate C BUG-09118-01: parse Gỡ lỗi Wi-Fi fail-closed.
+        check("adb-wifi bật rõ ràng", "on".equals(
+                AegisLogic.adbWifiMode("Bật Gỡ lỗi Wi-Fi")));
+        check("adb-wifi tắt không dây (không != phủ định)",
+                "off".equals(AegisLogic.adbWifiMode(
+                        "Tắt gỡ lỗi không dây")));
+        check("adb-wifi đổi rõ ràng", "toggle".equals(
+                AegisLogic.adbWifiMode("Đổi Gỡ lỗi Wi-Fi")));
+        check("adb-wifi toggle wireless debugging", "toggle".equals(
+                AegisLogic.adbWifiMode("toggle wireless debugging")));
+        String[] noTouch = {
+            "Gỡ lỗi Wi-Fi đang bật hay tắt?",
+            "Gỡ lỗi Wi-Fi đang bật hay tắt",
+            "Kiểm tra Gỡ lỗi Wi-Fi",
+            "Kiểm tra bật Gỡ lỗi Wi-Fi chưa",
+            "Trạng thái Gỡ lỗi Wi-Fi thế nào",
+            "Có nên bật Gỡ lỗi Wi-Fi không?",
+            "Đừng bật Gỡ lỗi Wi-Fi",
+            "Không bật Gỡ lỗi Wi-Fi",
+            "Chưa bật Gỡ lỗi Wi-Fi",
+            "Khoan tắt Gỡ lỗi Wi-Fi",
+            "Bật tắt Gỡ lỗi Wi-Fi",
+            "Bật rồi tắt Gỡ lỗi Wi-Fi",
+            "Đổi rồi bật Gỡ lỗi Wi-Fi",
+            "Mở Gỡ lỗi Wi-Fi",
+            "Xem Gỡ lỗi Wi-Fi",
+            "Gỡ lỗi Wi-Fi",
+            "Đặt Gỡ lỗi Wi-Fi mode auto",
+            "Gỡ lỗi Wi-Fi on",
+            "Theo dõi Gỡ lỗi Wi-Fi",
+            "Bắt đầu Gỡ lỗi Wi-Fi",
+        };
+        for (String q : noTouch)
+            check("adb-wifi không chạm: " + q,
+                    AegisLogic.adbWifiMode(q).isEmpty());
+        check("adb-wifi mode hợp lệ on/off/toggle",
+                AegisLogic.isValidAdbWifiMode("on")
+                && AegisLogic.isValidAdbWifiMode(" OFF ")
+                && AegisLogic.isValidAdbWifiMode("toggle"));
+        check("adb-wifi mode lạ/thiếu bị reject",
+                !AegisLogic.isValidAdbWifiMode("")
+                && !AegisLogic.isValidAdbWifiMode(null)
+                && !AegisLogic.isValidAdbWifiMode("auto")
+                && !AegisLogic.isValidAdbWifiMode("enabled")
+                && !AegisLogic.isValidAdbWifiMode("1"));
+        check("dev-options mở rõ ràng",
+                AegisLogic.devOptionsOpenRequest(
+                        "Mở Tùy chọn nhà phát triển"));
+        check("dev-options hỏi/kiểm tra không mở",
+                !AegisLogic.devOptionsOpenRequest(
+                        "Làm sao mở Tùy chọn nhà phát triển?")
+                && !AegisLogic.devOptionsOpenRequest(
+                        "Kiểm tra Tùy chọn nhà phát triển")
+                && !AegisLogic.devOptionsOpenRequest(
+                        "Đừng mở Tùy chọn nhà phát triển"));
+        // Gate C BUG-09118-02: switch chỉ cùng hàng/bounds nhãn.
+        check("switch cùng hàng nhãn",
+                AegisLogic.switchSameRowAsLabel(100, 220, 130, 190));
+        check("switch hàng kề dưới không chạm",
+                !AegisLogic.switchSameRowAsLabel(100, 220, 240, 300));
+        check("switch hàng kề trên không chạm",
+                !AegisLogic.switchSameRowAsLabel(300, 420, 180, 240));
+        check("switch tâm ngoài bounds dù chồng mép",
+                !AegisLogic.switchSameRowAsLabel(100, 220, 200, 280));
+        check("switch bounds hỏng không chạm",
+                !AegisLogic.switchSameRowAsLabel(220, 100, 130, 190)
+                && !AegisLogic.switchSameRowAsLabel(100, 220, 0, 0));
         System.out.println("ALL AEGIS LOGIC TESTS PASS (" + n + " checks)");
     }
 }

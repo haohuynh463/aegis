@@ -180,25 +180,21 @@ for marker in ("messenger-send-generic", "tap-text-generic",
                "junk_delete_not_confirmed", "set-play-protect"):
     check(f"emulator:co-case-{marker}", marker in EMU)
 
-failed = [n for n, ok in results if not ok]
-print(f"\n{len(results) - len(failed)}/{len(results)} PASS")
-if failed:
-    print("FAIL:", ", ".join(failed))
-    sys.exit(1)
-print("PLAYBOOK-GENERIC OFFLINE PASS")
+# (exit ở cuối file: mọi check mục 6-7 chạy trước khi kết luận)
 
 # --- 6. Dev options + Gỡ lỗi Wi-Fi tham số ---
 dev = seg(PB, "private static JSONObject dynamicDevOptions",
           "private static JSONObject dynamicMessengerAlarm")
 check("dev:dynamic-mode-on-off-toggle",
-      '"adb-wifi-" + mode' in dev and '"toggle"' in dev
+      '"adb-wifi-" + mode' in dev
+      and "AegisLogic.adbWifiMode(text)" in dev
       and 'step("set_adb_wifi")' in dev
       and 'step("open_dev_options")' in dev)
 check("dev:trigger-truoc-settings",
       PB.index("dynamicDevOptions(text)")
       < PB.index("dynamicSettings(text)"))
 adb = seg(PB, "private static JSONObject setAdbWifi",
-          "private static boolean tapAdbWifiSwitch")
+          "private static final int TAP_ADB_WIFI_NONE")
 check("adb-wifi:doc-truoc-dung-khong-cham",
       '"alreadyCorrect", true' in adb
       and adb.index("before == want")
@@ -236,3 +232,38 @@ check("draft:duyet-validate-moi-luu-audit",
       and "validate(playbook)" in PB
       and "PLAYBOOK_DRAFT_APPROVED" in PB
       and "draft_not_pending_approval" in PB)
+
+# --- 6b. Gate C BUG-09118-01/02/03 regression ---
+check("gatec:parse-fail-closed-khong-mac-dinh-on",
+      "AegisLogic.adbWifiMode(text)" in dev
+      and "if (mode.isEmpty()) return null;" in dev
+      and '? "toggle" : "on"' not in dev)
+check("gatec:seed-khong-nuoi-cau-hoi",
+      "devBlocked" in PB and "!devBlocked && i < a.length()" in PB)
+check("gatec:setAdbWifi-reject-mode-la-truoc-cham",
+      '"invalid_adb_wifi_mode"' in adb
+      and "isValidAdbWifiMode(mode)" in adb
+      and adb.index("invalid_adb_wifi_mode")
+          < adb.index("openDevOptions(ctx"))
+check("gatec:validate-mode-la",
+      "invalid_adb_wifi_mode:" in PB)
+tapsw = seg(PB, "private static int tapAdbWifiSwitch", "\n}\n")
+check("gatec:switch-chi-cung-hang-bounds-nhan",
+      "switchSameRowAsLabel(labelTop" in tapsw
+      and "bestDy" not in tapsw and "220" not in tapsw
+      and "sameRowCount == 1" in tapsw)
+check("gatec:thieu-switch-mo-trang-con-mot-lan-roi-dung",
+      "TAP_ADB_WIFI_LABEL" in adb and "labelOpened" in adb
+      and "if (labelOpened) break;" in adb)
+logic_test = (ROOT / "tests/AegisLogicTest.java").read_text(encoding="utf-8")
+for q in ("Gỡ lỗi Wi-Fi đang bật hay tắt?", "Kiểm tra Gỡ lỗi Wi-Fi",
+          "Đừng bật Gỡ lỗi Wi-Fi", "Bật tắt Gỡ lỗi Wi-Fi",
+          "Đặt Gỡ lỗi Wi-Fi mode auto"):
+    check(f"gatec:regression-cau-{q}", q in logic_test)
+
+failed = [n for n, ok in results if not ok]
+print(f"\n{len(results) - len(failed)}/{len(results)} PASS")
+if failed:
+    print("FAIL:", ", ".join(failed))
+    sys.exit(1)
+print("PLAYBOOK-GENERIC OFFLINE PASS")

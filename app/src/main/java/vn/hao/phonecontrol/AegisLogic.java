@@ -933,6 +933,93 @@ final class AegisLogic {
     static boolean draftCanAutoRun(String state) {
         return "approved".equals(safe(state));
     }
+    // ---- Gỡ lỗi Wi-Fi fail-closed (Gate C 0.9.118) ----
+    /** Mode hợp lệ duy nhất cho set_adb_wifi; ngoài on|off|toggle
+     *  (kể cả thiếu/rỗng/mode lạ) đều reject, không mặc định on. */
+    static boolean isValidAdbWifiMode(String mode) {
+        String m = safe(mode).trim().toLowerCase(java.util.Locale.ROOT);
+        return "on".equals(m) || "off".equals(m) || "toggle".equals(m);
+    }
+    private static String foldVi(String s) {
+        String n = java.text.Normalizer.normalize(
+                s == null ? "" : s, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "")
+                .replace('đ', 'd').replace('Đ', 'D');
+        // "Wi-Fi" fold thành "wi fi": gộp lại wifi để khớp đích.
+        return n.toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("[^a-z0-9]+", " ").trim()
+                .replaceAll("\\s+", " ").replace("wi fi", "wifi");
+    }
+    /** Câu hỏi/kiểm tra/phủ định chung: có là không chạm máy. */
+    private static boolean questionCheckOrNegated(String f) {
+        String p = " " + f + " ";
+        String[] phrases = {" kiem tra ", " trang thai ", " the nao ",
+            " la gi ", " o dau ", " hay khong ", " duoc khong ",
+            " co phai ", " phai khong ", " vi sao ", " tai sao ",
+            " theo doi ", " bat dau "};
+        for (String ph : phrases) if (p.contains(ph)) return true;
+        String[] tokens = {"dung", "khong", "chua", "khoan", "cam",
+            "ngung", "dang", "xem", "hoi", "sao"};
+        for (String t : f.split(" "))
+            for (String bad : tokens) if (bad.equals(t)) return true;
+        return false;
+    }
+    /** Parse lệnh Gỡ lỗi Wi-Fi fail-closed: chỉ đúng MỘT động từ
+     *  rõ ràng bật/tắt/đổi (enable/disable/toggle) kèm đích gỡ lỗi
+     *  mới trả on/off/toggle. Câu hỏi, kiểm tra, phủ định, bật+tắt
+     *  cùng lúc, mở/xem, mode lạ, không động từ: trả "" = không
+     *  chạm. "không dây" là tên đích, không phải phủ định. */
+    static String adbWifiMode(String raw) {
+        if (raw == null || raw.contains("?")) return "";
+        String f = foldVi(raw);
+        boolean target = f.contains("go loi wifi")
+                || f.contains("go loi khong day")
+                || f.contains("wireless debugging")
+                || f.contains("adb wifi");
+        if (!target) return "";
+        String stripped = f.replace("go loi khong day", "go loi");
+        if (questionCheckOrNegated(stripped)) return "";
+        boolean on = false, off = false, toggle = false;
+        for (String t : stripped.split(" ")) {
+            if ("bat".equals(t) || "enable".equals(t)) on = true;
+            else if ("tat".equals(t) || "disable".equals(t)) off = true;
+            else if ("doi".equals(t) || "toggle".equals(t)) toggle = true;
+        }
+        int kinds = (on ? 1 : 0) + (off ? 1 : 0) + (toggle ? 1 : 0);
+        if (kinds != 1) return "";
+        return on ? "on" : off ? "off" : "toggle";
+    }
+    /** Mở Tùy chọn nhà phát triển cũng fail-closed: phải có mở/vào
+     *  rõ ràng, không câu hỏi/kiểm tra/phủ định/bật-tắt-đổi. */
+    static boolean devOptionsOpenRequest(String raw) {
+        if (raw == null || raw.contains("?")) return false;
+        String f = foldVi(raw);
+        if (!f.contains("tuy chon nha phat trien")
+                && !f.contains("developer options")) return false;
+        if (questionCheckOrNegated(f)) return false;
+        boolean open = false;
+        for (String t : f.split(" ")) {
+            if ("mo".equals(t) || "vao".equals(t) || "open".equals(t))
+                open = true;
+            if ("bat".equals(t) || "tat".equals(t) || "doi".equals(t)
+                    || "toggle".equals(t)) return false;
+        }
+        return open;
+    }
+    /** Switch chỉ được chạm khi cùng hàng nhãn: tâm dọc của switch
+     *  nằm trong bounds dọc của nhãn VÀ bounds hai bên chồng nhau.
+     *  Switch hàng kề (dù gần) trả false, không chạm. */
+    static boolean switchSameRowAsLabel(int labelTop, int labelBottom,
+            int switchTop, int switchBottom) {
+        if (labelBottom <= labelTop || switchBottom <= switchTop)
+            return false;
+        int switchCy = (switchTop + switchBottom) / 2;
+        boolean centerInLabel = switchCy >= labelTop
+                && switchCy <= labelBottom;
+        boolean overlap = switchTop <= labelBottom
+                && labelTop <= switchBottom;
+        return centerInLabel && overlap;
+    }
     /** Slide AFK: kéo >=80% mới bật, thả sớm về 0. */
     static final float AFK_ACTIVATE_THRESHOLD = 0.8f;
     static boolean afkShouldActivate(float progress) {
