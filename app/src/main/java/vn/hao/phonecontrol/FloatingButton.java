@@ -72,6 +72,9 @@ public final class FloatingButton {
     private static Runnable pendingSingleTap;
     private static TextView detailTitle;
     private static TextView detailText;
+    // Khối "Sắp làm" riêng, nền/chữ mờ hơn khối "Đang làm"
+    // (detailText) để mắt tách hai khối ngay, không rối 3 dòng.
+    private static TextView detailNext;
     private static TextView detailMeta;
     private static EditText input;
     private static TextView status;
@@ -918,7 +921,11 @@ public final class FloatingButton {
             .put("confirmButtonBounds", viewReallyVisible(choiceButton(0), true) ? viewBoundsJson(choiceButton(0), true, root) : viewBoundsJson(confirmButton, true, root))
             .put("cancelButtonBounds", viewReallyVisible(choiceButton(1), true) ? viewBoundsJson(choiceButton(1), true, root) : viewBoundsJson(cancelButton, true, root))
             .put("actionRowBounds", viewBoundsJson(actionRow, true, root))
-            .put("confirmLayoutPolicy", "synchronous_visibility_no_reflow_no_empty_action_row_single_button_full_row_two_buttons_50_50_height_48dp")
+            .put("confirmLayoutPolicy", "synchronous_visibility_no_reflow_no_empty_action_row_single_button_full_row_two_buttons_50_50_height_48dp_choice_card_hides_confirm_cancel")
+            .put("bubbleBlockPolicy", "title_agent_task_now_block_state_color_next_block_muted_meta_phone_op_owner_step_percent_seconds_no_done_block_wrap_no_ellipsis")
+            .put("helperChecklistPolicy", "bootstrap_components_14_rows_same_source_as_main_activity_reconcile_real_state_always_visible")
+            .put("helperChecklistRows", helperPanelRows.length())
+            .put("singleIconPolicy", "one_root_circle_orb_done_hold_4500ms_then_idle_processing_after_done_restores_visible_never_gone_except_bank_afk_off_capture")
             .put("cancelPillVisible", false)
             .put("cancelPillRemoved", true)
             .put("cancelInPanelOnly", true)
@@ -2541,6 +2548,28 @@ public final class FloatingButton {
         main.removeCallbacks(heartbeat);
         final long gen = item.gen;
         main.post(() -> {
+            // Một icon duy nhất: done giữ rõ 4,5s rồi về sẵn sàng,
+            // processing/pha bất kỳ sau done hiện lại ngay, root/
+            // circle/orb không kẹt GONE/alpha 0 (trừ ngân hàng/
+            // AFK/tắt thật/đang ẩn chụp màn hình).
+            boolean iconBlocked = !LocalAgent.enabled
+                    || AppState.idleActive || hiddenForCommand;
+            try {
+                if (ctx != null && BankMode.isActive(ctx))
+                    iconBlocked = true;
+            } catch (Exception ignored) {}
+            if (!iconBlocked && root != null
+                    && root.getVisibility() != View.VISIBLE) {
+                root.setVisibility(View.VISIBLE); root.setAlpha(1f);
+            }
+            if (!iconBlocked && circle != null
+                    && circle.getVisibility() != View.VISIBLE) {
+                circle.setVisibility(View.VISIBLE); circle.setAlpha(1f);
+            }
+            if (!iconBlocked && orbView != null
+                    && orbView.getVisibility() != View.VISIBLE) {
+                orbView.setVisibility(View.VISIBLE); orbView.setAlpha(1f);
+            }
             if (circle != null) {
                 circle.setBackground(null);
                 circle.animate().cancel();
@@ -2749,21 +2778,47 @@ public final class FloatingButton {
         // Bubble: thao tác Aegis chi tiết + tiến trình của agent
         // đúng pha đang chạy. Không title/detail subagent (chỉ ở
         // Danh sách AI/journal).
-        detailTitle.setText(showSmall ? smallOpLabel
-                : showPhoneOp ? phoneOpLabel : labelFor(state));
+        // Tiêu đề = ai làm nhiệm vụ + bước nhỏ hiện tại; khối
+        // Đang/Sắp tách nền màu riêng bên dưới, meta = ai thao
+        // tác máy + bước/%/giây. Bỏ rối 3 dòng cùng một màu cũ.
+        String taskAgent = showSmall ? smallOpAgent
+                : showPhoneOp ? "Aegis" : agentVi(state);
+        String taskLabel = showSmall ? smallOpLabel
+                : showPhoneOp ? phoneOpLabel : labelFor(state);
+        detailTitle.setText(taskAgent.isEmpty() ? taskLabel
+                : taskAgent + " · " + taskLabel);
         String bubbleDetail = showSmall ? smallOpDetail
-                : showPhoneOp ? "" : detailLabel;
-        // Chuẩn 30/12: hộp thoại chỉ Đang + Sắp, bỏ Đã xong
-        // (Đã xong nằm ở Nhật ký).
-        if (!showSmall && !showPhoneOp && !bubbleDetail.isEmpty())
-            bubbleDetail = "Đang: " + bubbleDetail;
-        if (!showSmall && !showPhoneOp
-                && !systemPhaseNextDetail.isEmpty())
-            bubbleDetail += (bubbleDetail.isEmpty() ? "" : "\n")
-                    + "Sắp: " + systemPhaseNextDetail;
+                : showPhoneOp ? phoneOpLabel : detailLabel;
         if (bubbleDetail.isEmpty()) bubbleDetail = waitForLabel;
-        detailText.setText(bubbleDetail);
-        detailText.setVisibility(bubbleDetail.isEmpty() ? View.GONE : View.VISIBLE);
+        if (bubbleDetail.isEmpty()) bubbleDetail = taskLabel;
+        // Chuẩn 30/12: hộp thoại chỉ Đang làm + Sắp làm, bỏ
+        // Đã xong (Đã xong nằm ở Nhật ký).
+        detailText.setText("Đang làm: " + bubbleDetail);
+        detailText.setVisibility(View.VISIBLE);
+        GradientDrawable nowBg = new GradientDrawable();
+        nowBg.setColor(Color.argb(46, Color.red(color),
+                Color.green(color), Color.blue(color)));
+        nowBg.setCornerRadius(dp(detailBubble.getContext(), 10));
+        nowBg.setStroke(Math.max(1, dp(detailBubble.getContext(), 1)),
+                Color.argb(150, Color.red(color),
+                        Color.green(color), Color.blue(color)));
+        detailText.setBackground(nowBg);
+        if (detailNext != null) {
+            boolean hasNext = !systemPhaseNextDetail.isEmpty()
+                    && !"done".equals(state) && !"idle".equals(state);
+            detailNext.setText(hasNext
+                    ? "Sắp làm: " + systemPhaseNextDetail : "");
+            detailNext.setVisibility(hasNext ? View.VISIBLE : View.GONE);
+            if (hasNext) {
+                GradientDrawable nextBg = new GradientDrawable();
+                nextBg.setColor(Color.argb(22, 148, 163, 184));
+                nextBg.setCornerRadius(dp(detailBubble.getContext(), 10));
+                nextBg.setStroke(Math.max(1,
+                        dp(detailBubble.getContext(), 1)),
+                        Color.argb(70, 148, 163, 184));
+                detailNext.setBackground(nextBg);
+            }
+        }
         // Nguyên tử một event: smallOp hiện thì meta chỉ của
         // smallOp (agent + giây smallOp), không trộn %/bước/giây
         // của pha hệ thống khác; phone-op tương tự.
@@ -2779,7 +2834,9 @@ public final class FloatingButton {
         // Bước x/y + % thật + giây pha/tổng + lỗi ở meta.
         String agent = showSmall ? smallOpAgent
                 : showPhoneOp ? "Aegis" : agentVi(state);
-        String metaLine = agent + (meta.isEmpty() ? "" : " · " + meta);
+        String metaLine = (phoneOpActive
+                ? "Thao tác máy: " + smallOpAgent + " · " : "")
+                + agent + (meta.isEmpty() ? "" : " · " + meta);
         // Watchdog stale: pha đang chạy mà >15s không sự kiện thật
         // thì nói rõ ngay trên bubble, icon không đơ im lặng.
         long staleMs = System.currentTimeMillis() - lastProgressMs;
@@ -3208,13 +3265,22 @@ public final class FloatingButton {
         if (ctx == null || helperView == null) return;
         new Thread(() -> {
             try {
-                org.json.JSONArray rows = HelperStatus.snapshot(ctx);
+                // Đủ 14 dòng checklist khớp MainActivity: cùng
+                // nguồn BootstrapManager.status().components +
+                // reconcile trước khi đọc, luôn trạng thái thật.
+                // Không dùng HelperStatus.snapshot (chỉ 8 dòng).
+                BootstrapManager.reconcileChecklist(ctx);
+                org.json.JSONArray rows = BootstrapManager.status(ctx)
+                        .optJSONArray("components");
+                if (rows == null) rows = new org.json.JSONArray();
                 StringBuilder b = new StringBuilder();
+                b.append("Helper / tác vụ (").append(rows.length())
+                 .append(" dòng)");
                 for (int i = 0; i < rows.length(); i++) {
                     org.json.JSONObject r = rows.getJSONObject(i);
-                    if (i > 0) b.append("\n");
-                    b.append("● ").append(r.optString("labelVi"))
-                     .append(" — ").append(r.optString("stateVi"))
+                    b.append("\n● ").append(r.optString("labelVi"))
+                     .append(" — ")
+                     .append(helperStateVi(r.optString("state")))
                      .append("\n    ").append(r.optString("detailVi"));
                 }
                 helperPanelRows = rows;
@@ -3231,11 +3297,32 @@ public final class FloatingButton {
             });
         }, "helper-panel-status").start();
     }
+    /** Nhãn trạng thái checklist khớp MainActivity.powerRow. */
+    private static String helperStateVi(String state) {
+        if ("waiting".equals(state)) return "Chờ";
+        if ("starting".equals(state)) return "Đang bật";
+        if ("ready".equals(state) || "on".equals(state)) return "Đã bật";
+        if ("stopping".equals(state)) return "Đang tắt";
+        if ("off".equals(state)) return "Đã tắt";
+        if ("not_needed".equals(state)) return "Chờ nhu cầu";
+        if ("suspended_bank".equals(state)) return "Đã tắt · ngân hàng";
+        if ("blocked".equals(state)) return "Kẹt";
+        if ("degraded".equals(state)) return "Chưa kiểm chứng";
+        if ("error".equals(state)) return "Lỗi";
+        if ("frozen".equals(state)) return "Đóng băng";
+        return state == null || state.isEmpty() ? "Chưa kiểm chứng" : state;
+    }
     private static int helperStateColor(String state) {
-        if ("on".equals(state)) return Color.rgb(34,197,94);
+        if ("ready".equals(state) || "on".equals(state)
+                || "suspended_bank".equals(state))
+            return Color.rgb(34,197,94);
+        if ("starting".equals(state) || "stopping".equals(state))
+            return Color.rgb(56,189,248);
         if ("frozen".equals(state)) return Color.rgb(125,211,252);
-        if ("waiting".equals(state)) return Color.rgb(245,158,11);
-        if ("error".equals(state)) return Color.rgb(248,113,113);
+        if ("waiting".equals(state) || "degraded".equals(state))
+            return Color.rgb(245,158,11);
+        if ("blocked".equals(state) || "error".equals(state))
+            return Color.rgb(248,113,113);
         if ("unknown".equals(state)) return Color.rgb(192,132,252);
         return Color.rgb(148,163,184);
     }
@@ -3248,6 +3335,12 @@ public final class FloatingButton {
         if ("adb".equals(id)) return "⌁";
         if ("virtual_display".equals(id)) return "▣";
         if ("vlm".equals(id)) return "◉";
+        if ("accessibility".equals(id)) return "♿";
+        if ("floating".equals(id)) return "◎";
+        if ("relay".equals(id)) return "⇅";
+        if ("llm".equals(id)) return "✦";
+        if ("rotation".equals(id)) return "⟳";
+        if ("bank_clean".equals(id)) return "⛨";
         return "●";
     }
     private static void renderHelperCards() {
@@ -3267,6 +3360,17 @@ public final class FloatingButton {
             { final android.widget.ScrollView sc = helperScroll; if (sc != null) sc.post(() -> { if (helperScroll == sc) sc.scrollTo(0, keepScrollY); }); }
             return;
         }
+        TextView helperHeader = new TextView(base);
+        helperHeader.setText("Helper / tác vụ (" + rows.length()
+                + " dòng) · trạng thái thật");
+        helperHeader.setTextColor(Color.rgb(148,163,184));
+        helperHeader.setTextSize(12);
+        helperHeader.setTypeface(Typeface.DEFAULT_BOLD);
+        helperHeader.setEllipsize(null);
+        helperHeader.setPadding(dp(base,8), dp(base,6), dp(base,8), dp(base,2));
+        helperList.addView(helperHeader, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
         for (int i = 0; i < rows.length(); i++) {
             org.json.JSONObject r = rows.optJSONObject(i);
             if (r == null) continue;
@@ -3302,6 +3406,7 @@ public final class FloatingButton {
             // stateVi tô màu trạng thái riêng, phần còn lại giữ trắng/xám.
             String labelVi = r.optString("labelVi");
             String stateVi = r.optString("stateVi");
+            if (stateVi.isEmpty()) stateVi = helperStateVi(state);
             String suffix = (r.optBoolean("verified", true)
                             || stateVi.contains("Chưa kiểm chứng")
                             ? "" : "  ·  chưa kiểm chứng");
@@ -3345,6 +3450,10 @@ public final class FloatingButton {
             // Duration cột cố định 64dp bên phải, không chen vào title.
             TextView duration = new TextView(base);
             duration.setText(r.optString("durationVi"));
+            // Checklist 14 dòng không có durationVi: ẩn cột rỗng,
+            // không chiếm 64dp làm chữ chính bị hẹp/cắt.
+            duration.setVisibility(r.optString("durationVi").isEmpty()
+                    ? View.GONE : View.VISIBLE);
             duration.setTextColor(Color.rgb(148,163,184));
             duration.setTextSize(12);
             duration.setGravity(Gravity.END);
@@ -3587,9 +3696,22 @@ public final class FloatingButton {
      *  rồi co nửa hàng (reflow), không actionRow rỗng. Hủy chỉ nằm
      *  trong khung mở khi needs_confirmation hoặc có request thật. */
     private static View choiceButton(int index) {
-        return choiceRow != null && index >= 0
-                && index < choiceRow.getChildCount()
-                ? choiceRow.getChildAt(index) : null;
+        if (choiceRow == null || index < 0) return null;
+        int seen = 0;
+        for (int i = 0; i < choiceRow.getChildCount(); i++) {
+            View row = choiceRow.getChildAt(i);
+            if (row instanceof LinearLayout) {
+                LinearLayout ll = (LinearLayout) row;
+                for (int j = 0; j < ll.getChildCount(); j++) {
+                    if (seen == index) return ll.getChildAt(j);
+                    seen++;
+                }
+            } else {
+                if (seen == index) return row;
+                seen++;
+            }
+        }
+        return null;
     }
     private static void updateConfirmVisibility() {
         org.json.JSONObject pendingConfirm = appContext == null ? null
@@ -3599,10 +3721,14 @@ public final class FloatingButton {
         // needs_confirmation tự mở panel, Hào thu gọn là ẩn thật.
         boolean showText = AegisLogic.confirmTextShows(expanded,
                 needsConfirm) && confirmScroll != null;
-        boolean showConfirm = AegisLogic.confirmButtonShows(expanded,
+        org.json.JSONObject card = appContext == null ? null
+                : ConfirmCardQueue.pending(appContext);
+        // Thẻ lựa chọn là thẻ xác nhận duy nhất lúc đó: ẩn hẳn
+        // Xác nhận/Hủy, không nút thừa chồng dưới thẻ.
+        boolean showConfirm = card == null
+                && AegisLogic.confirmButtonShows(expanded,
                 needsConfirm, pendingConfirm != null);
-        boolean showCancel = expanded && ConfirmCardQueue.pending(
-                appContext == null ? null : appContext) == null
+        boolean showCancel = expanded && card == null
                 && (needsConfirm
                 || (isCancellableState(state) && appContext != null
                     && PlaybookEngine.hasCancellableRequest(appContext)));
@@ -3655,10 +3781,8 @@ public final class FloatingButton {
                     cl.cancelLeftMarginDp);
             cancelButton.setLayoutParams(lp);
         }
-        // Thẻ lựa chọn chờ Hào: hiện 3 nút trong panel, chọn xong
-        // ghi bền + báo Lead qua status, không tự làm trước.
-        org.json.JSONObject card = appContext == null ? null
-                : ConfirmCardQueue.pending(appContext);
+        // Thẻ lựa chọn chờ Hào: chọn xong ghi bền + báo Lead qua
+        // status, không tự làm trước. card đã đọc ở đầu method.
         if (choiceRow != null) {
             String cid = card == null ? "" : card.optString("id");
             if (!cid.equals(choiceCardId)) {
@@ -3666,7 +3790,20 @@ public final class FloatingButton {
                 choiceRow.removeAllViews();
                 if (card != null && appContext != null) {
                     org.json.JSONArray ch = card.optJSONArray("choices");
+                    // 1 nút trọn hàng, 2 nút 50/50 một hàng, nhiều
+                    // hơn xếp hàng đôi (lẻ cuối trọn hàng), cao 48dp.
+                    LinearLayout choiceLine = null;
                     if (ch != null) for (int i = 0; i < ch.length(); i++) {
+                        if (i % 2 == 0) {
+                            choiceLine = new LinearLayout(appContext);
+                            choiceLine.setOrientation(LinearLayout.HORIZONTAL);
+                            LinearLayout.LayoutParams lineLp =
+                                    new LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT);
+                            lineLp.topMargin = dp(appContext, 6);
+                            choiceRow.addView(choiceLine, lineLp);
+                        }
                         final String choice = ch.optString(i);
                         Button b = new Button(appContext);
                         b.setAllCaps(false);
@@ -3675,28 +3812,37 @@ public final class FloatingButton {
                         b.setTextSize(15);
                         b.setTypeface(Typeface.DEFAULT_BOLD);
                         b.setTextColor(Color.rgb(241, 245, 249));
-                        b.setSingleLine(true);
-                        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                        b.setPadding(dp(appContext, 16), 0,
-                                dp(appContext, 16), 0);
+                        b.setSingleLine(false);
+                        b.setEllipsize(null);
+                        b.setMinWidth(0);
+                        b.setPadding(dp(appContext, 8), 0,
+                                dp(appContext, 8), 0);
                         GradientDrawable choiceBg = new GradientDrawable();
                         choiceBg.setColor(Color.rgb(30, 41, 59));
                         choiceBg.setCornerRadius(dp(appContext, 14));
                         choiceBg.setStroke(Math.max(1, dp(appContext, 1)),
                                 Color.argb(170, 56, 189, 248));
                         b.setBackground(choiceBg);
-                        b.setMinHeight(dp(appContext, 52));
+                        b.setMinHeight(dp(appContext, 48));
                         b.setOnClickListener(v -> {
                             try { ConfirmCardQueue.choose(appContext, cid, choice); }
                             catch (Throwable ignored) {}
                             choiceCardId = "";
                             updateConfirmVisibility();
                         });
-                        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT);
-                        blp.topMargin = dp(appContext, 6);
-                        choiceRow.addView(b, blp);
+                        boolean pair = ch.length() > 1
+                                && !(i == ch.length() - 1 && i % 2 == 0);
+                        LinearLayout.LayoutParams blp = pair
+                                ? new LinearLayout.LayoutParams(0,
+                                        dp(appContext, 48), 1f)
+                                : new LinearLayout.LayoutParams(
+                                        LinearLayout.LayoutParams.MATCH_PARENT,
+                                        dp(appContext, 48));
+                        if (pair && i % 2 == 0)
+                            blp.rightMargin = dp(appContext, 4);
+                        if (pair && i % 2 == 1)
+                            blp.leftMargin = dp(appContext, 4);
+                        choiceLine.addView(b, blp);
                     }
                 }
             }
@@ -3827,9 +3973,26 @@ public final class FloatingButton {
         detailTitle.setTypeface(Typeface.DEFAULT_BOLD); detailTitle.setEllipsize(null);
         detailBubble.addView(detailTitle);
         detailText = new TextView(base);
-        detailText.setTextColor(Color.rgb(203,213,225)); detailText.setTextSize(12);
+        detailText.setTextColor(Color.rgb(241,245,249)); detailText.setTextSize(12);
         detailText.setEllipsize(null);
-        detailBubble.addView(detailText);
+        detailText.setLineSpacing(dp(base,2), 1.15f);
+        detailText.setPadding(dp(base,8), dp(base,6), dp(base,8), dp(base,6));
+        LinearLayout.LayoutParams nowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        nowLp.topMargin = dp(base,6);
+        detailBubble.addView(detailText, nowLp);
+        detailNext = new TextView(base);
+        detailNext.setTextColor(Color.rgb(148,163,184)); detailNext.setTextSize(12);
+        detailNext.setEllipsize(null);
+        detailNext.setLineSpacing(dp(base,2), 1.15f);
+        detailNext.setPadding(dp(base,8), dp(base,6), dp(base,8), dp(base,6));
+        detailNext.setVisibility(View.GONE);
+        LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        nextLp.topMargin = dp(base,6);
+        detailBubble.addView(detailNext, nextLp);
         detailMeta = new TextView(base);
         detailMeta.setTextColor(Color.rgb(148,197,255)); detailMeta.setTextSize(12);
         // Bubble meta/title/detail không cắt bước/%/giây/lỗi: wrap tự do,
@@ -4956,7 +5119,7 @@ public final class FloatingButton {
         }
         bubbleGeneration++;
         if (pendingSingleTap != null) { main.removeCallbacks(pendingSingleTap); pendingSingleTap = null; }
-        root = null; attachOwner = null; circle = null; idleButton = null; cancelButton = null; confirmButton = null; actionRow = null; cancelDesiredVisible = false; cancelVisibilityGeneration++; badge = null; panel = null; input = null; status = null; statusCard = null; journalView = null; journalScroll = null; helperView = null; helperList = null; helperScroll = null; confirmText = null; confirmScroll = null; panelTitle = null; confirmInFlightId = ""; panelPageFrame = null; pageTabs = null; journalTab = null; helperTab = null; agentsTab = null; agentsList = null; agentsScroll = null; statusIcon = null; orbView = null; statusOrb = null; statusElapsed = null; iconView = null; detailBubble = null; bubbleScroll = null; bubbleRoot = null; topRowView = null; panelDivider = null; inputRowView = null; bubbleParams = null; bubbleArrow = null; detailTitle = null; detailText = null; detailMeta = null; main.removeCallbacks(heartbeat);
+        root = null; attachOwner = null; circle = null; idleButton = null; cancelButton = null; confirmButton = null; actionRow = null; cancelDesiredVisible = false; cancelVisibilityGeneration++; badge = null; panel = null; input = null; status = null; statusCard = null; journalView = null; journalScroll = null; helperView = null; helperList = null; helperScroll = null; confirmText = null; confirmScroll = null; panelTitle = null; confirmInFlightId = ""; panelPageFrame = null; pageTabs = null; journalTab = null; helperTab = null; agentsTab = null; agentsList = null; agentsScroll = null; statusIcon = null; orbView = null; statusOrb = null; statusElapsed = null; iconView = null; detailBubble = null; bubbleScroll = null; bubbleRoot = null; topRowView = null; panelDivider = null; inputRowView = null; bubbleParams = null; bubbleArrow = null; detailTitle = null; detailText = null; detailNext = null; detailMeta = null; main.removeCallbacks(heartbeat);
         expanded = false;
     }
 

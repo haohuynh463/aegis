@@ -301,10 +301,10 @@ try:
     # Heartbeat lệnh dài: phát lặp cùng bước, giây APK tự tăng.
     sent.clear()
     code = ap.run_command(
-        [sys.executable, "-c", "import time; time.sleep(0.35)"],
+        [sys.executable, "-c", "import time; time.sleep(0.6)"],
         agent="Code", title="Code dài", detail="sửa code",
         next_detail="test", step=1, total=4, completed=0,
-        completed_after=1, heartbeat_s=0.1)
+        completed_after=1, heartbeat_s=0.05)
     check("run heartbeat phát lặp", code == 0 and len(sent) >= 4)
 
     # Relay chết giữa run: lệnh thật vẫn chạy, exit code nguyên.

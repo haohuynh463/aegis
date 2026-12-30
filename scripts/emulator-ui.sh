@@ -317,6 +317,71 @@ st = wait_for("09b-card-pending",
               and (floating(s).get("cancelButtonBounds") or [-1])[0] >= 0, 30)
 shot("09b-card-pending")
 assert st.get("confirmCards", {}).get("pending", {}).get("id") == "emu-card-1"
+
+# Playbook tổng quát có tham số (Code-Sup): dry-run match execute=false
+# (không gửi Messenger thật, không chạm Wi-Fi), list_junk thật trên
+# cache emulator, delete fail-closed, dọn rác chưa xóa trước xác nhận.
+def playbook(text, execute=False):
+    return req("POST", "/local/playbook",
+               {"op": "trigger", "text": text, "execute": execute})
+pb = playbook('Nhắn Messenger cho "Bạn Test" là "xin chào emulator"')
+assert pb.get("playbookId") == "messenger-send-generic", pb
+assert pb.get("confirmBeforeExecute") is True and pb.get("executed") is False, pb
+assert "open_conversation" in (pb.get("stepActions") or []), pb
+assert "type_text" in (pb.get("stepActions") or []), pb
+pb = playbook("Nhắn Messenger cho Bạn Test: xin chào không ngoặc")
+assert pb.get("playbookId") == "messenger-send-generic", pb
+pb = playbook('Chạm chữ "Bluetooth" kiểm chứng thấy "Bluetooth"')
+assert pb.get("playbookId") == "tap-text-generic", pb
+assert (pb.get("stepActions") or [])[0] == "assert_text", pb
+pb = playbook("Mở Cài đặt Bluetooth")
+assert pb.get("playbookId") == "open-settings-section", pb
+pb = playbook("Mở Cài đặt Wi-Fi")
+assert pb.get("playbookId") == "settings-blocked-wifi", pb
+pb = playbook("Chạm Wi-Fi trong Cài đặt", execute=True)
+assert pb.get("playbookId") == "tap-blocked-wifi-settings", pb
+assert pb.get("action") == "ask_user", pb
+req("POST", "/local/playbook", {"op": "cancel"})
+pb = playbook("Bật Play Protect")
+assert pb.get("playbookId") == "set-play-protect", pb
+pb = playbook("Dọn rác cache")
+assert pb.get("playbookId") == "junk-cleanup-generic", pb
+assert pb.get("stepActions") == ["list_junk"], pb
+# Seed 1 file rác cũ trong cache riêng của app (emulator, adb root).
+subprocess.run(["adb", "shell",
+    "mkdir -p /data/data/vn.hao.phonecontrol/cache && "
+    "printf aegis-junk-test > /data/data/vn.hao.phonecontrol/cache/aegis-junk-test.tmp && "
+    "touch -t 202001010000 /data/data/vn.hao.phonecontrol/cache/aegis-junk-test.tmp"],
+    timeout=30, check=False, capture_output=True)
+lj = req("POST", "/local/do", {"action": "list_junk", "scope": "cache"})
+assert lj.get("ok") is True and lj.get("deleted") is False, lj
+assert lj.get("listId"), lj
+seeded = [i for i in (lj.get("items") or [])
+          if i.get("name") == "aegis-junk-test.tmp"]
+assert seeded, f"list_junk không thấy file rác đã seed: {lj}"
+dj = req("POST", "/local/do", {"action": "delete_confirmed_junk",
+         "listId": lj["listId"]})
+assert dj.get("ok") is False and dj.get("error") == "junk_delete_not_confirmed", dj
+dj = req("POST", "/local/do", {"action": "delete_confirmed_junk",
+         "listId": "junk-sai", "confirmed": True})
+assert dj.get("ok") is False and dj.get("error") == "junk_list_id_mismatch", dj
+# Trigger dọn rác thật: chỉ liệt kê + chờ xác nhận, file còn nguyên.
+pb = playbook("Dọn rác cache", execute=True)
+assert pb.get("playbookId") == "junk-cleanup-generic", pb
+assert pb.get("action") == "ask_user", pb
+st = status("09c-junk-await-confirm")
+pend = ((st.get("playbooks") or {}).get("pendingConfirm") or {})
+assert pend.get("kind") == "junk_delete" and pend.get("listId"), pend
+ls = subprocess.run(["adb", "shell", "ls",
+    "/data/data/vn.hao.phonecontrol/cache/aegis-junk-test.tmp"],
+    timeout=30, capture_output=True, text=True)
+assert "aegis-junk-test.tmp" in ls.stdout, \
+    "file rác bị xóa trước khi xác nhận danh sách"
+req("POST", "/local/playbook", {"op": "cancel"})
+print("EMULATOR-UI PASS playbook tổng quát: Messenger/tap/Cài đặt/"
+      "Play Protect dry-run, list_junk thật, delete fail-closed, "
+      "chưa xóa trước xác nhận")
+
 # P0 regression tắt -> bật -> tắt: process sống, không crash lặp,
 # checklist vẫn hiện, nút đổi đúng trạng thái thật.
 def dump_xml(name):
