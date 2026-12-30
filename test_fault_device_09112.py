@@ -546,7 +546,7 @@ check("33 checklist 14 dòng luôn hiện menu chính, đối soát probe thật
 
 check("34 một icon duy nhất: orphan guard chống double attach, bubble "
       "hẹp không che, checklist chữ không dính, watchdog stale 15s",
-      'orphan_root_still_attached_single_icon_guard' in _src('FloatingButton.java')
+      'single_icon_keep_attached_root' in _src('FloatingButton.java')
       and 'removeViewImmediate(root)' in _src('FloatingButton.java')
       and 'chưa có sự kiện mới' in _src('FloatingButton.java')
       and 'dp(base,172)' in _src('FloatingButton.java')
