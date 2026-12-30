@@ -10,10 +10,15 @@ PKG="vn.hao.phonecontrol"
 APK="${1:-dist/phone-control-debug.apk}"
 OUT="${EMULATOR_EVIDENCE_DIR:-emulator-evidence}"
 mkdir -p "$OUT"
-fail() { echo "EMULATOR-UI FAIL: $*" >&2; exit 1; }
+fail() { echo "EMULATOR-UI FAIL: $*" >&2; timeout 30 adb logcat -d > "$OUT/logcat.txt" 2>/dev/null || true; exit 1; }
 adb_t() { timeout 30 adb "$@"; }
 
 adb_t wait-for-device
+for i in $(seq 1 60); do
+  [ "$(adb_t shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
+  sleep 2
+done
+echo "boot_completed=$(adb_t shell getprop sys.boot_completed 2>/dev/null || true)"
 # Tắt animation để tap/assert ổn định.
 for k in window_animation_scale transition_animation_scale animator_duration_scale; do
   adb_t shell settings put global "$k" 0 >/dev/null || true
@@ -29,11 +34,22 @@ adb_t shell pm grant "$PKG" android.permission.RECORD_AUDIO || true
 adb_t shell settings put secure enabled_accessibility_services \
   "$PKG/$PKG.ControlAccessibilityService"
 adb_t shell settings put secure accessibility_enabled 1
-adb_t shell am start -n "$PKG/.MainActivity" >/dev/null
+adb_t shell am start -W -n "$PKG/.MainActivity" | tee "$OUT/am-start.log" || true
 sleep 3
-adb_t exec-out screencap -p > "$OUT/01-main.png"
-adb_t shell uiautomator dump /sdcard/window_dump.xml >/dev/null
-adb_t pull /sdcard/window_dump.xml "$OUT/01-main.xml" >/dev/null
+adb_t shell pidof "$PKG" || fail "process không sống sau mở MainActivity (xem logcat artifact)"
+for i in 1 2 3 4 5; do
+  adb_t exec-out screencap -p > "$OUT/01-main.png" || true
+  [ -s "$OUT/01-main.png" ] && break
+  sleep 2
+done
+echo "01-main.png bytes=$(stat -c%s "$OUT/01-main.png" 2>/dev/null || echo 0)"
+for i in 1 2 3 4 5; do
+  if adb_t shell uiautomator dump /sdcard/window_dump.xml >"$OUT/dump.log" 2>&1 \
+      && adb_t pull /sdcard/window_dump.xml "$OUT/01-main.xml" >>"$OUT/dump.log" 2>&1 \
+      && [ -s "$OUT/01-main.xml" ]; then break; fi
+  sleep 2
+done
+[ -s "$OUT/01-main.xml" ] || { cat "$OUT/dump.log" || true; fail "uiautomator dump thất bại"; }
 
 # Chạm thật nút Bật AI theo bounds trong dump (không POST thay).
 python3 - "$OUT/01-main.xml" <<'PY' > "$OUT/tap-power.txt"
@@ -66,6 +82,11 @@ adb_t exec-out screencap -p > "$OUT/02-ai-on.png"
 # Token qua adb root (google_apis cho root); không in token ra log.
 adb_t root >/dev/null || true
 adb_t wait-for-device
+for i in $(seq 1 60); do
+  [ "$(adb_t shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
+  sleep 2
+done
+echo "boot_completed=$(adb_t shell getprop sys.boot_completed 2>/dev/null || true)"
 TOKEN=""
 for i in $(seq 1 30); do
   TOKEN="$(adb_t shell cat "/data/data/$PKG/shared_prefs/phone_control.xml" 2>/dev/null \
